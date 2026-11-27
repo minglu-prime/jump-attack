@@ -8,6 +8,7 @@ import { Icon } from '@/components/Icon';
 import { nextLayout, Rise, Turn } from '@/components/motion';
 import { PulseProgress } from '@/components/PulseProgress';
 import { Button } from '@/components/ui';
+import { WebUnsupported } from '@/components/WebUnsupported';
 import { newSessionId } from '@/db/repo';
 import { deleteTechniqueTake, listTechniqueTakes, reachByDay, techniqueVideoUris, type TechniqueTake } from '@/db/technique';
 import { shortDate, toISODate } from '@/domain/dates';
@@ -16,6 +17,7 @@ import type { MetricKey } from '@/domain/technique';
 import { flagText, formatMeasured, METRIC_ORDER, METRIC_TEXT, shownFlags } from '@/domain/techniqueText';
 import { decimal, localized, tr } from '@/i18n';
 import { clearPoseRuns, downloadPoseLib, POSE_DOWNLOAD_BYTES, poseLibReady } from '@/media/poseLib';
+import { isWeb } from '@/media/runtime';
 import { pruneTakes } from '@/media/takes';
 import { useAthlete } from '@/state/athlete';
 import { colors, fonts, radius } from '@/theme';
@@ -47,6 +49,11 @@ function styleText(s: TechniqueTake['style']): string {
  * use it until real footage has confirmed its errors.
  */
 export default function Technique() {
+  if (isWeb) return <WebUnsupported />;
+  return <TechniqueNative />;
+}
+
+function TechniqueNative() {
   const db = useSQLiteContext();
   const { current } = useAthlete();
   const [ready, setReady] = useState(() => poseLibReady());

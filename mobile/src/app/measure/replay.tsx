@@ -9,6 +9,7 @@ import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { PoseReader, type ClipInfo, type PoseReaderHandle } from '@/components/PoseReader';
 import { PulseProgress } from '@/components/PulseProgress';
 import { Button, Empty } from '@/components/ui';
+import { WebUnsupported } from '@/components/WebUnsupported';
 import { analysisKindFor } from '@/domain/analysisTrials';
 import { toISODate } from '@/domain/dates';
 import { comSamples, jumpPhases, phaseFrames, type JumpPhases, type JumpPhasesProblem } from '@/domain/jumpPhases';
@@ -20,6 +21,7 @@ import { tr } from '@/i18n';
 import { stageForGrabbing, unstage } from '@/media/frameGrabber';
 import { replayConfig } from '@/media/replayConfig';
 import { replayHtml } from '@/media/replayHtml';
+import { isWeb } from '@/media/runtime';
 import { colors, radius } from '@/theme';
 
 type Web = WebView<Record<never, never>>;
@@ -106,6 +108,11 @@ type PhasesState = { name: 'reading'; done: number; total: number } | { name: 's
  * phases (domain/jumpPhases); the pose page and the replay page don't run side by side, each holds a copy of the clip.
  */
 export default function Replay() {
+  if (isWeb) return <WebUnsupported />;
+  return <ReplayNative />;
+}
+
+function ReplayNative() {
   const params = useLocalSearchParams<{ uri: string; metric: string; fileFps: string; captureFps: string; from: string; to: string; events: string; box?: string; focus?: string }>();
   const def = getMetric(params.metric);
   const kind = def ? analysisKindFor(def) : null;

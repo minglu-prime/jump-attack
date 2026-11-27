@@ -61,6 +61,7 @@
     "typecheck": "tsc --noEmit",
     "test": "jest",
     "build:web": "node scripts/webBuild.js",
+    "preview:web": "node scripts/webPreview.js",
     "update": "npx eas-cli@latest update --channel main --environment production"
   },
   "private": true,

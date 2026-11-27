@@ -13,6 +13,7 @@ import { BarPathChart } from '@/components/BarPathChart';
 import CaptureStart from '@/components/capture/CaptureStart';
 import { captureGuide } from '@/components/capture/guides';
 import { Button, Card, Chip, Empty } from '@/components/ui';
+import { WebUnsupported } from '@/components/WebUnsupported';
 import { addVbtSet } from '@/db/vbt';
 import { analyseBarPath, countsByDefault, REP_FLAG_REASONS, trackedSet, trackTimeScale, trackWarnings, type BarAnalysis, type TrackSample } from '@/domain/barPath';
 import { roundTo } from '@/domain/interval';
@@ -43,6 +44,11 @@ type Message =
  * the page in the WebView follows the plate through every frame, and the app finds each rep and its mean velocity.
  */
 export default function TrackSet() {
+  if (isWeb) return <WebUnsupported />;
+  return <TrackSetNative />;
+}
+
+function TrackSetNative() {
   // `uri` and `fps`: a set filmed in the app (measure/camera.tsx), whose recording reports no frame rate of its own.
   const params = useLocalSearchParams<{ lift: string; session: string; load: string; uri?: string; fps?: string }>();
   const { lift, session, load } = params;

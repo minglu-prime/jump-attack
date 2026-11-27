@@ -14,6 +14,7 @@ import { PoseReader, type ClipInfo, type PoseReaderHandle } from '@/components/P
 import { PulseProgress } from '@/components/PulseProgress';
 import { Button, Chip, Digits } from '@/components/ui';
 import { VIDEO_FILL } from '@/components/videoFill';
+import { WebUnsupported } from '@/components/WebUnsupported';
 import { addDunkAttempt } from '@/db/dunkAttempts';
 import { addTechniqueTake, reachByDay, type TechniqueSource } from '@/db/technique';
 import { toISODate } from '@/domain/dates';
@@ -25,6 +26,7 @@ import { analyseTechnique, TAP_PT, TAP_PX, type Markers, type TechniqueProblem, 
 import { coarseFrames, coarseStep, denseFrames, denseSquares, framesFromWire, JUMP_WINDOW, MARKER_GAP_M, planWindow, TAP_REACH_S, windowOf } from '@/domain/techniqueRead';
 import { flagText, formatError, formatMeasured, METRIC_ORDER, METRIC_TEXT, problemText, shownFlags } from '@/domain/techniqueText';
 import { decimal, localized, tr } from '@/i18n';
+import { isWeb } from '@/media/runtime';
 import { keepTake } from '@/media/takes';
 import { useAthlete } from '@/state/athlete';
 import { colors, fonts, radius } from '@/theme';
@@ -79,6 +81,11 @@ function styleText(s: TechniqueResult['style']): string {
  * touch. It only measures: no diagnosis.
  */
 export default function TechniqueAnalyse() {
+  if (isWeb) return <WebUnsupported />;
+  return <TechniqueAnalyseNative />;
+}
+
+function TechniqueAnalyseNative() {
   const params = useLocalSearchParams<{ uri: string; fps: string; source: TechniqueSource; session: string; rim?: string; ball?: Ball }>();
   const db = useSQLiteContext();
   const { current } = useAthlete();

@@ -14,6 +14,7 @@ import { TrendChart } from '@/components/TrendChart';
 import { TrimBar } from '@/components/TrimBar';
 import { Button, Chip, Digits, Empty } from '@/components/ui';
 import { VIDEO_FILL } from '@/components/videoFill';
+import { WebUnsupported } from '@/components/WebUnsupported';
 import { analysisHistory, saveAnalysedTrials } from '@/db/analysis';
 import { touchOffsetFor } from '@/db/touch';
 import { realChange, type RealChange } from '@/domain/agreement';
@@ -28,6 +29,7 @@ import { framesFromWire } from '@/domain/techniqueRead';
 import { stripTimes } from '@/domain/trim';
 import { best as bestOf, DROP_LANDING_JUMP, getMetric, type MetricDef } from '@/domain/metrics';
 import { decimal, localized, tr } from '@/i18n';
+import { isWeb } from '@/media/runtime';
 import { useAthlete } from '@/state/athlete';
 import { colors, fonts, radius } from '@/theme';
 
@@ -61,6 +63,11 @@ type Phase = { name: 'setup' } | { name: 'running'; done: number; total: number;
  * frame can be nudged a frame at a time before saving.
  */
 export default function Analyse() {
+  if (isWeb) return <WebUnsupported />;
+  return <AnalyseNative />;
+}
+
+function AnalyseNative() {
   const params = useLocalSearchParams<{ metric: string; session: string; uri: string; fps: string; from?: string; box?: string; asset?: string; queue?: string; source?: string }>();
   const db = useSQLiteContext();
   const { current } = useAthlete();
