@@ -1,23 +1,43 @@
-import { DeviceMotion } from 'expo-sensors';
-
 import type { Vec } from './gravity';
 
-// expo-sensors' Accelerometer reports orientation angles on the web, not a gravity vector,
-// so read gravity from the devicemotion event instead. Units are m/s²; only the direction matters.
+type MotionPermissionEvent = {
+  requestPermission?: () => Promise<string>;
+};
+
+// expo-sensors' Accelerometer reports orientation angles on the web, and ExponentDeviceMotion.web.js lacks
+// .addListener() in Expo SDK 58. Read gravity directly from the browser devicemotion event instead.
+// Units are m/s²; only the direction matters.
 export async function startGravity(onReading: (v: Vec) => void): Promise<{ remove: () => void } | null> {
-  if (typeof DeviceMotionEvent === 'undefined' && !(await DeviceMotion.isAvailableAsync())) return null;
-  DeviceMotion.setUpdateInterval(100);
-  return DeviceMotion.addListener((m) => {
-    const g = m.accelerationIncludingGravity;
-    if (g && g.x != null && g.y != null && g.z != null) onReading({ x: g.x, y: g.y, z: g.z });
-  });
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function' || typeof DeviceMotionEvent === 'undefined') {
+    return null;
+  }
+  const listener = (event: DeviceMotionEvent) => {
+    const g = event.accelerationIncludingGravity;
+    if (g && g.x != null && g.y != null && g.z != null) {
+      onReading({ x: g.x, y: g.y, z: g.z });
+    }
+  };
+  window.addEventListener('devicemotion', listener);
+  return {
+    remove: () => {
+      window.removeEventListener('devicemotion', listener);
+    },
+  };
 }
 
 /** iOS Safari hides motion data until the user allows it, and only asks from a tap. */
 export function needsMotionPermission(): boolean {
-  return typeof DeviceMotionEvent !== 'undefined' && typeof (DeviceMotionEvent as unknown as { requestPermission?: unknown }).requestPermission === 'function';
+  return typeof DeviceMotionEvent !== 'undefined' && typeof (DeviceMotionEvent as unknown as MotionPermissionEvent).requestPermission === 'function';
 }
 
 export async function requestMotionPermission(): Promise<boolean> {
-  return (await DeviceMotion.requestPermissionsAsync()).granted;
+  if (typeof DeviceMotionEvent === 'undefined') return false;
+  const request = (DeviceMotionEvent as unknown as MotionPermissionEvent).requestPermission;
+  if (typeof request !== 'function') return true;
+  try {
+    return (await request()) === 'granted';
+  } catch (error) {
+    console.error('Failed to request device motion permission:', error);
+    return false;
+  }
 }
