@@ -31,7 +31,7 @@
 
 合并到 main 后由 GitHub Actions 自动更新，两种都免费：
 
-- **网页版**：https://sam18069272581.github.io/jump-attack/ 。iPhone 用 Safari 打开，点「分享 → 添加到主屏幕」，之后全屏打开，断网也能用。数据存在这个浏览器里。录像只能从相册导入，逐帧定位不如 App 精确；量角度要先点「允许使用运动传感器」。微信、QQ 内置浏览器打不开。
+- **网页版**：https://minglu-prime.github.io/jump-attack/ 。iPhone 用 Safari 打开，点「分享 → 添加到主屏幕」，之后全屏打开，断网也能用。数据存在这个浏览器里。录像只能从相册导入，逐帧定位不如 App 精确；量角度要先点「允许使用运动传感器」。微信、QQ 内置浏览器打不开。
 - **Expo Go 云端版**：Expo Go 登录自己的 Expo 账号，打开 `exp://u.expo.dev/589a8a7c-8269-46a9-a6f1-a9fa25be2636?channel-name=main`。只能打开自己账号（或所在组织）的项目。
 
 网页版、云端版和电脑启动的版本各存各的数据，登录同一个云端账号就能同步。

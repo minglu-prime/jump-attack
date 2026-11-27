@@ -13,7 +13,7 @@ it('adds the cross-origin isolation headers and keeps the response', async () =>
 });
 
 it('only handles same-origin GET requests', () => {
-  const origin = 'https://sam18069272581.github.io';
+  const origin = 'https://minglu-prime.github.io';
   expect(shouldHandle({ method: 'GET', url: `${origin}/jump-attack/` }, origin)).toBe(true);
   expect(shouldHandle({ method: 'POST', url: `${origin}/jump-attack/` }, origin)).toBe(false);
   expect(shouldHandle({ method: 'GET', url: 'https://example.com/a.js' }, origin)).toBe(false);

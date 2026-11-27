@@ -5,8 +5,8 @@
 <img src="docs/assets/banner.png" alt="Jump Attack · 弹跳训练：测出离扣篮线差多少，找到短板，练回来" width="880">
 
 <p>
-<a href="https://sam18069272581.github.io/jump-attack/intro/"><img src="https://img.shields.io/badge/产品介绍-中文_%7C_English-D9541E?style=flat-square&labelColor=17130E" alt="产品介绍"></a>
-<a href="https://sam18069272581.github.io/jump-attack/"><img src="https://img.shields.io/badge/网页版-直接打开-2340C8?style=flat-square&labelColor=17130E" alt="网页版"></a>
+<a href="https://minglu-prime.github.io/jump-attack/intro/"><img src="https://img.shields.io/badge/产品介绍-中文_%7C_English-D9541E?style=flat-square&labelColor=17130E" alt="产品介绍"></a>
+<a href="https://minglu-prime.github.io/jump-attack/"><img src="https://img.shields.io/badge/网页版-直接打开-2340C8?style=flat-square&labelColor=17130E" alt="网页版"></a>
 <img src="https://img.shields.io/badge/Expo_SDK-58-2340C8?style=flat-square&labelColor=17130E" alt="Expo SDK 58">
 <img src="https://img.shields.io/badge/React_Native-0.88-2340C8?style=flat-square&labelColor=17130E" alt="React Native 0.88">
 <img src="https://img.shields.io/badge/TypeScript-6.0-2340C8?style=flat-square&labelColor=17130E" alt="TypeScript 6.0">
@@ -63,7 +63,7 @@ flowchart LR
 
 | 方式 | 适合 | 怎么开 |
 |---|---|---|
-| 🌐 **网页版** | 马上看一眼、给别人演示 | iPhone Safari 打开 **[sam18069272581.github.io/jump-attack](https://sam18069272581.github.io/jump-attack/)**，「分享 → 添加到主屏幕」后全屏使用 |
+| 🌐 **网页版** | 马上看一眼、给别人演示 | iPhone Safari 打开 **[minglu-prime.github.io/jump-attack](https://minglu-prime.github.io/jump-attack/)**，「分享 → 添加到主屏幕」后全屏使用 |
 | 📱 **Expo Go 云端版** | 自己天天用，不开电脑 | Expo Go 登录自己的 Expo 账号，打开 `exp://u.expo.dev/589a8a7c-8269-46a9-a6f1-a9fa25be2636?channel-name=main` |
 | 💻 **电脑启动** | 改代码、看最新分支 | 见下面的折叠块 |
 
@@ -150,7 +150,7 @@ npm test && npm run typecheck && npm run lint  # 提交前全部要过
 
 ## 文档
 
-- [产品介绍页](https://sam18069272581.github.io/jump-attack/intro/)：中英双语，源码在 [site/](site/)
+- [产品介绍页](https://minglu-prime.github.io/jump-attack/intro/)：中英双语，源码在 [site/](site/)
 - [系统方案](docs/system-design.md)：闭环设计、数据模型、开源选型
 - [UI 设计稿](https://claude.ai/artifact/TdA5bEMuYhctBQhrrQeKv9)：源文件在 [design/](design/)
 - [隐私说明](docs/privacy.md)

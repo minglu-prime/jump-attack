@@ -5,8 +5,8 @@
 <img src="docs/assets/banner.en.png" alt="Jump Attack · Vertical jump training: find the gap to the dunk line, fix the weakness, dunk" width="880">
 
 <p>
-<a href="https://sam18069272581.github.io/jump-attack/intro/"><img src="https://img.shields.io/badge/Product_page-English_%7C_中文-D9541E?style=flat-square&labelColor=17130E" alt="Product page"></a>
-<a href="https://sam18069272581.github.io/jump-attack/"><img src="https://img.shields.io/badge/Web_app-Open_now-2340C8?style=flat-square&labelColor=17130E" alt="Web app"></a>
+<a href="https://minglu-prime.github.io/jump-attack/intro/"><img src="https://img.shields.io/badge/Product_page-English_%7C_中文-D9541E?style=flat-square&labelColor=17130E" alt="Product page"></a>
+<a href="https://minglu-prime.github.io/jump-attack/"><img src="https://img.shields.io/badge/Web_app-Open_now-2340C8?style=flat-square&labelColor=17130E" alt="Web app"></a>
 <img src="https://img.shields.io/badge/Expo_SDK-58-2340C8?style=flat-square&labelColor=17130E" alt="Expo SDK 58">
 <img src="https://img.shields.io/badge/React_Native-0.88-2340C8?style=flat-square&labelColor=17130E" alt="React Native 0.88">
 <img src="https://img.shields.io/badge/TypeScript-6.0-2340C8?style=flat-square&labelColor=17130E" alt="TypeScript 6.0">
@@ -65,7 +65,7 @@ Three ways, **none of them need Xcode or a developer account**:
 
 | Way | Best for | How |
 |---|---|---|
-| 🌐 **Web app** | A quick look or a demo | Open **[sam18069272581.github.io/jump-attack](https://sam18069272581.github.io/jump-attack/)** in Safari on iPhone, then Share → Add to Home Screen to run it full screen |
+| 🌐 **Web app** | A quick look or a demo | Open **[minglu-prime.github.io/jump-attack](https://minglu-prime.github.io/jump-attack/)** in Safari on iPhone, then Share → Add to Home Screen to run it full screen |
 | 📱 **Expo Go cloud build** | Daily use without a computer | Sign in to Expo Go with your Expo account and open `exp://u.expo.dev/589a8a7c-8269-46a9-a6f1-a9fa25be2636?channel-name=main` |
 | 💻 **From your computer** | Changing code, trying a branch | See the collapsed section below |
 
@@ -152,7 +152,7 @@ Layering, testing and the Git workflow (Conventional Commits, feature branches, 
 
 ## Docs
 
-- [Product page](https://sam18069272581.github.io/jump-attack/intro/): English and Chinese, source in [site/](site/)
+- [Product page](https://minglu-prime.github.io/jump-attack/intro/): English and Chinese, source in [site/](site/)
 - [System design](docs/system-design.md) (Chinese): the loop, data model, open-source choices
 - [UI design](https://claude.ai/artifact/TdA5bEMuYhctBQhrrQeKv9): sources in [design/](design/)
 - [Privacy](docs/privacy.md) (Chinese)

@@ -31,7 +31,7 @@
 |---|---|---|
 | 云端备份 | Supabase 免费版，法兰克福，地址和公开 key 在 `mobile/src/sync/config.ts` | 表结构 `mobile/supabase/backups.sql`。数据库密码 App 用不到 |
 | Expo Go 云端版 | EAS Update，owner `sam-lis-team`，见 `mobile/app.json` | `.github/workflows/eas-update.yml` 用仓库 secret `EXPO_TOKEN` 发布 |
-| 网页版 | https://sam18069272581.github.io/jump-attack/ ，落地页在 `/intro/`（源码 `site/`） | `.github/workflows/web.yml` |
+| 网页版 | https://minglu-prime.github.io/jump-attack/ ，落地页在 `/intro/`（源码 `site/`） | `.github/workflows/web.yml` |
 | 用户的 Windows | `D:\claude`：`CLAUDE.md` 副本、`validation\`（验证视频和读数）、`jump-attack\raw material\`（44 段素材，按「日期_动作_序号_原编号」命名） | `D:\claude\jump-attack` 是 10 月底的旧 clone，没有 `site/`、`tools/`，接手时重新 clone |
 | 交接副本 | `D:\claude\jump-attack-handoff\`（只在用户电脑上） | 旧账号的项目记忆、共享文件夹里的工具脚本、宣传片源文件，还有不进公开仓库的安全测试清单 |
 

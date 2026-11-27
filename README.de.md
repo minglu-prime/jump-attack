@@ -5,8 +5,8 @@
 <img src="docs/assets/banner.de.png" alt="Jump Attack · Sprungkrafttraining: Lücke zur Dunk-Linie finden, Schwäche trainieren, dunken" width="880">
 
 <p>
-<a href="https://sam18069272581.github.io/jump-attack/intro/"><img src="https://img.shields.io/badge/Produktseite-English_%7C_中文-D9541E?style=flat-square&labelColor=17130E" alt="Produktseite"></a>
-<a href="https://sam18069272581.github.io/jump-attack/"><img src="https://img.shields.io/badge/Web--App-Direkt_öffnen-2340C8?style=flat-square&labelColor=17130E" alt="Web-App"></a>
+<a href="https://minglu-prime.github.io/jump-attack/intro/"><img src="https://img.shields.io/badge/Produktseite-English_%7C_中文-D9541E?style=flat-square&labelColor=17130E" alt="Produktseite"></a>
+<a href="https://minglu-prime.github.io/jump-attack/"><img src="https://img.shields.io/badge/Web--App-Direkt_öffnen-2340C8?style=flat-square&labelColor=17130E" alt="Web-App"></a>
 <img src="https://img.shields.io/badge/Expo_SDK-58-2340C8?style=flat-square&labelColor=17130E" alt="Expo SDK 58">
 <img src="https://img.shields.io/badge/React_Native-0.88-2340C8?style=flat-square&labelColor=17130E" alt="React Native 0.88">
 <img src="https://img.shields.io/badge/TypeScript-6.0-2340C8?style=flat-square&labelColor=17130E" alt="TypeScript 6.0">
@@ -65,7 +65,7 @@ Drei Wege, **keiner braucht Xcode oder ein Entwicklerkonto**:
 
 | Weg | Geeignet für | So geht’s |
 |---|---|---|
-| 🌐 **Web-App** | Kurz reinschauen, vorführen | **[sam18069272581.github.io/jump-attack](https://sam18069272581.github.io/jump-attack/)** in Safari auf dem iPhone öffnen, dann Teilen → Zum Home-Bildschirm, um sie im Vollbild zu nutzen |
+| 🌐 **Web-App** | Kurz reinschauen, vorführen | **[minglu-prime.github.io/jump-attack](https://minglu-prime.github.io/jump-attack/)** in Safari auf dem iPhone öffnen, dann Teilen → Zum Home-Bildschirm, um sie im Vollbild zu nutzen |
 | 📱 **Expo Go Cloud-Build** | Tägliche Nutzung ohne Computer | In Expo Go mit dem eigenen Expo-Konto anmelden und `exp://u.expo.dev/589a8a7c-8269-46a9-a6f1-a9fa25be2636?channel-name=main` öffnen |
 | 💻 **Vom Computer** | Code ändern, einen Branch testen | Siehe den eingeklappten Abschnitt unten |
 
@@ -152,7 +152,7 @@ Schichten, Tests und Git-Workflow (Conventional Commits, Feature-Branches, Merge
 
 ## Doku
 
-- [Produktseite](https://sam18069272581.github.io/jump-attack/intro/): Englisch und Chinesisch, Quelltext in [site/](site/)
+- [Produktseite](https://minglu-prime.github.io/jump-attack/intro/): Englisch und Chinesisch, Quelltext in [site/](site/)
 - [Systemdesign](docs/system-design.md) (Chinesisch): Kreislauf, Datenmodell, Open-Source-Auswahl
 - [UI-Design](https://claude.ai/artifact/TdA5bEMuYhctBQhrrQeKv9): Quellen in [design/](design/)
 - [Datenschutz](docs/privacy.md) (Chinesisch)
