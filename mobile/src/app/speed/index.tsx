@@ -1,10 +1,10 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Icon } from '@/components/Icon';
-import { Button } from '@/components/ui';
+import { Button, LoadFailed } from '@/components/ui';
 import { latestResults, newSessionId, type SessionResult } from '@/db/repo';
 import { parseNumber } from '@/domain/entry';
 import { sprintDistance } from '@/domain/interval';
@@ -20,12 +20,35 @@ export default function SpeedTests() {
   const { current } = useAthlete();
   const [latest, setLatest] = useState<Record<string, SessionResult>>({});
   const [custom, setCustom] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const reqRef = useRef(0);
+  const aliveRef = useRef(true);
 
-  useFocusEffect(
-    useCallback(() => {
-      if (current) latestResults(db, current.id, 'sprint_%').then(setLatest);
-    }, [db, current]),
-  );
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  const load = useCallback(() => {
+    if (!current) return;
+    const id = ++reqRef.current;
+    latestResults(db, current.id, 'sprint_%').then(
+      (rows) => {
+        if (!aliveRef.current || reqRef.current !== id) return;
+        setLatest(rows);
+        setError(null);
+      },
+      (e) => {
+        if (!aliveRef.current || reqRef.current !== id) return;
+        console.error('Could not load sprint results:', e);
+        setError(String(e));
+      },
+    );
+  }, [db, current]);
+
+  useFocusEffect(load);
 
   // The standard distances, then any other distance already tested.
   const tested = Object.keys(latest)
@@ -39,6 +62,7 @@ export default function SpeedTests() {
 
   return (
     <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
+      {error && <LoadFailed title={tr('冲刺记录没加载出来')} error={error} onRetry={load} />}
       {distances.map((m) => {
         const def = sprintMetric(m);
         const last = latest[def.code];
@@ -47,7 +71,7 @@ export default function SpeedTests() {
             <Text style={[styles.code, { color: COLOR }]}>{m} m</Text>
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={styles.name}>{tr('冲刺')}</Text>
-              <Text style={text.caption}>{last ? tr('最近 {def} s', { def: formatValue(def, last.best) }) : tr('还没测过')}</Text>
+              <Text style={text.caption}>{last ? tr('最近 {def} s', { def: formatValue(def, last.best) }) : error ? '—' : tr('还没测过')}</Text>
             </View>
             <Icon name="chevronRight" size={18} color={colors.textMuted} />
           </Pressable>

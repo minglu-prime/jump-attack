@@ -1,12 +1,12 @@
 import * as ImagePicker from 'expo-image-picker';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, TextInput } from 'react-native';
 
 import { captureGuide } from '@/components/capture/guides';
 import CaptureStart from '@/components/capture/CaptureStart';
-import { Button, Card } from '@/components/ui';
+import { Button, Card, LoadFailed } from '@/components/ui';
 import { listTrials, updateAthlete } from '@/db/repo';
 import { analysisKindFor } from '@/domain/analysisTrials';
 import { firstClip, IMPORT_LIMIT } from '@/domain/importQueue';
@@ -26,13 +26,35 @@ export default function Capture() {
   const db = useSQLiteContext();
   const { current } = useAthlete();
   const [attempt, setAttempt] = useState(1);
+  const [error, setError] = useState<string | null>(null);
+  const reqRef = useRef(0);
+  const aliveRef = useRef(true);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   // Coming back from the result screen ("再测一次") is the next attempt in the same session.
-  useFocusEffect(
-    useCallback(() => {
-      listTrials(db, session).then((t) => setAttempt(t.length + 1));
-    }, [db, session]),
-  );
+  const load = useCallback(() => {
+    const id = ++reqRef.current;
+    listTrials(db, session).then(
+      (t) => {
+        if (!aliveRef.current || reqRef.current !== id) return;
+        setAttempt(t.length + 1);
+        setError(null);
+      },
+      (e) => {
+        if (!aliveRef.current || reqRef.current !== id) return;
+        console.error('Could not load session trials:', e);
+        setError(String(e));
+      },
+    );
+  }, [db, session]);
+
+  useFocusEffect(load);
 
   const pass = { metric, session, ...extra };
 
@@ -68,7 +90,7 @@ export default function Capture() {
   return (
     <CaptureStart
       title={tr('录制 · {name}', { name: def?.name ?? metric })}
-      subtitle={tr('第 {attempt} 次', { attempt })}
+      subtitle={error ? '' : tr('第 {attempt} 次', { attempt })}
       guide={captureGuide(def?.category ?? 'jump', def?.code)}
       note={
         isWeb
@@ -79,7 +101,13 @@ export default function Capture() {
       onImport={importVideo}
       onFilm={film}
       onManual={manual}
-      gate={def?.plusReach && current && current.standing_reach_cm == null ? <ReachFirst /> : undefined}
+      gate={
+        error ? (
+          <LoadFailed title={tr('本次测试没加载出来')} error={error} onRetry={load} />
+        ) : def?.plusReach && current && current.standing_reach_cm == null ? (
+          <ReachFirst />
+        ) : undefined
+      }
     />
   );
 }

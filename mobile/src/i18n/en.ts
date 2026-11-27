@@ -529,6 +529,7 @@ export const en: Record<string, string> = {
   '用这一段': 'Use this take',
 
   // app/measure/capture.tsx
+  '本次测试没加载出来': 'This test didn’t load',
   '先填站立摸高': 'Enter your standing reach first',
   '助跑摸高 = 站立摸高 + 跳起的高度。自然站立、单臂上举，量指尖摸到的高度。': 'Approach touch = standing reach + how high you jump. Stand flat-footed, reach up with one arm and measure where your fingertips touch.',
   '保存站立摸高': 'Save standing reach',
@@ -605,6 +606,7 @@ export const en: Record<string, string> = {
   '，在正常范围内': ', within the normal range',
 
   // app/mobility/index.tsx
+  '灵活度记录没加载出来': 'Mobility records didn’t load',
   '测试项目': 'Tests',
   '左': 'L',
   '右': 'R',
@@ -693,6 +695,7 @@ export const en: Record<string, string> = {
   '在「历史」查看 HRV 与心率趋势': 'See HRV and heart rate trends in History',
 
   // app/speed/index.tsx
+  '冲刺记录没加载出来': 'Sprint records didn’t load',
   '冲刺': 'Sprint',
   '最近 {def} s': 'Latest {def} s',
   '还没测过': 'Not tested yet',
@@ -851,6 +854,7 @@ export const en: Record<string, string> = {
   '训练计划里的深蹲会按估算 1RM 推荐重量。': 'Squats in the training plan will use the estimated 1RM for weights.',
 
   // app/vbt/index.tsx
+  'VBT 记录没加载出来': 'VBT records didn’t load',
   '地面': 'floor',
   '悬垂': 'hang',
   '发力位': 'power position',

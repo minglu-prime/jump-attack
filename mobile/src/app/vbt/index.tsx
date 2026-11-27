@@ -1,9 +1,9 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { Button, Card, Chip } from '@/components/ui';
+import { Button, Card, Chip, LoadFailed } from '@/components/ui';
 import { listSessionResults, newSessionId } from '@/db/repo';
 import { lastSlamSetup } from '@/db/slam';
 import { latestEstimate, listVbtSets, type VbtSet } from '@/db/vbt';
@@ -35,17 +35,40 @@ export default function Vbt() {
   const { current } = useAthlete();
   const [sets, setSets] = useState<Record<string, VbtSet[]>>({});
   const [pos, setPos] = useState<Record<string, string>>({ vbt_clean: 'hang', vbt_pull: 'floor' });
+  const [error, setError] = useState<string | null>(null);
+  const reqRef = useRef(0);
+  const aliveRef = useRef(true);
 
-  useFocusEffect(
-    useCallback(() => {
-      if (!current) return;
-      Promise.all(VBT_LIFTS.map(async (l) => [l.code, await listVbtSets(db, current.id, l.code)] as const)).then((rows) => setSets(Object.fromEntries(rows)));
-    }, [db, current]),
-  );
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  const load = useCallback(() => {
+    if (!current) return;
+    const id = ++reqRef.current;
+    Promise.all(VBT_LIFTS.map(async (l) => [l.code, await listVbtSets(db, current.id, l.code)] as const)).then(
+      (rows) => {
+        if (!aliveRef.current || reqRef.current !== id) return;
+        setSets(Object.fromEntries(rows));
+        setError(null);
+      },
+      (e) => {
+        if (!aliveRef.current || reqRef.current !== id) return;
+        console.error('Could not load VBT sets:', e);
+        setError(String(e));
+      },
+    );
+  }, [db, current]);
+
+  useFocusEffect(load);
 
   return (
     <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
       <Text style={text.muted}>{tr('追踪杠铃速度，按速度区间控制训练强度')}</Text>
+      {error && <LoadFailed title={tr('VBT 记录没加载出来')} error={error} onRetry={load} />}
       {LIFTS.map((l) => {
         const code = l.code ?? `${l.base}_${pos[l.base!]}`;
         const lift = VBT_LIFTS.find((x) => x.code === code)!;
