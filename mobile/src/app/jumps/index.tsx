@@ -1,9 +1,10 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Icon } from '@/components/Icon';
+import { LoadFailed } from '@/components/ui';
 import { loadDiagnosis } from '@/db/dunk';
 import { newSessionId } from '@/db/repo';
 import { BLOCKS, type DunkDiagnosis } from '@/domain/dunk';
@@ -39,12 +40,35 @@ export default function JumpTests() {
   const db = useSQLiteContext();
   const { current } = useAthlete();
   const [diagnosis, setDiagnosis] = useState<DunkDiagnosis | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const reqRef = useRef(0);
+  const aliveRef = useRef(true);
 
-  useFocusEffect(
-    useCallback(() => {
-      if (current) loadDiagnosis(db, current).then(setDiagnosis);
-    }, [db, current]),
-  );
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  const load = useCallback(() => {
+    if (!current) return;
+    const id = ++reqRef.current;
+    loadDiagnosis(db, current).then(
+      (d) => {
+        if (!aliveRef.current || reqRef.current !== id) return;
+        setDiagnosis(d);
+        setError(null);
+      },
+      (e) => {
+        if (!aliveRef.current || reqRef.current !== id) return;
+        console.error('Could not load dunk diagnosis for jump tests:', e);
+        setError(String(e));
+      },
+    );
+  }, [db, current]);
+
+  useFocusEffect(load);
 
   const todo = suggested(diagnosis);
   const capture = (metric: string) => router.push({ pathname: '/measure/capture', params: { metric, session: newSessionId() } });
@@ -52,6 +76,7 @@ export default function JumpTests() {
 
   return (
     <ScrollView contentContainerStyle={styles.content}>
+      {error && <LoadFailed title={tr('扣篮诊断没加载出来')} error={error} onRetry={load} />}
       <Text style={styles.heading}>{tr('扣篮')}</Text>
       <Row icon="plan" color={colors.accent} name={tr('测试日 · 按顺序测完三项')} hint={tr('CMJ → 跳深 → 助跑摸高，视频可以一次多选')} onPress={() => router.push('/test-day')} />
       <Row code={APPROACH_TOUCH.short} color={APPROACH_TOUCH.color} name={APPROACH_TOUCH.name} hint={tr('录像或手填摸到的高度')} tag={todo.has(APPROACH_TOUCH.code)} onPress={() => capture(APPROACH_TOUCH.code)} />

@@ -20,7 +20,8 @@ async function lastPicked(): Promise<number | null> {
   try {
     const v = await Storage.getItem(CURRENT_KEY);
     return v ? Number(v) : null;
-  } catch {
+  } catch (e) {
+    console.error('Could not read the last picked athlete:', e);
     return null;
   }
 }
@@ -38,11 +39,15 @@ export function AthleteProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let alive = true;
     // Both before the first render with athletes, so the screens don't open on the first athlete and then jump.
-    Promise.all([listAthletes(db), lastPicked()]).then(([rows, picked]) => {
-      if (!alive) return;
-      setCurrentId(picked);
-      setAthletes(rows);
-    });
+    Promise.all([listAthletes(db), lastPicked()])
+      .then(([rows, picked]) => {
+        if (!alive) return;
+        setCurrentId(picked);
+        setAthletes(rows);
+      })
+      .catch((e) => {
+        console.error('Could not load athletes:', e);
+      });
     return () => {
       alive = false;
     };
@@ -52,7 +57,9 @@ export function AthleteProvider({ children }: { children: ReactNode }) {
     setCurrentId(id);
     Promise.resolve()
       .then(() => Storage.setItem(CURRENT_KEY, String(id)))
-      .catch(() => {});
+      .catch((e) => {
+        console.error('Could not save the picked athlete:', e);
+      });
   }, []);
 
   const value = useMemo<AthleteContextValue>(() => {

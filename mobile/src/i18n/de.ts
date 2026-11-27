@@ -529,6 +529,7 @@ export const de: Record<string, string> = {
   '用这一段': 'Diese Aufnahme nehmen',
 
   // app/measure/capture.tsx
+  '本次测试没加载出来': 'Dieser Test wurde nicht geladen',
   '先填站立摸高': 'Zuerst die Reichhöhe im Stand eintragen',
   '助跑摸高 = 站立摸高 + 跳起的高度。自然站立、单臂上举，量指尖摸到的高度。': 'Anlauf-Reichhöhe = Reichhöhe im Stand + Sprunghöhe. Flach auf beiden Füßen stehen, einen Arm nach oben strecken und messen, wo die Fingerspitzen hinkommen.',
   '保存站立摸高': 'Reichhöhe im Stand speichern',
@@ -605,6 +606,7 @@ export const de: Record<string, string> = {
   '，在正常范围内': ', im normalen Bereich',
 
   // app/mobility/index.tsx
+  '灵活度记录没加载出来': 'Die Beweglichkeitsdaten wurden nicht geladen',
   '测试项目': 'Tests',
   '左': 'L',
   '右': 'R',
@@ -693,6 +695,7 @@ export const de: Record<string, string> = {
   '在「历史」查看 HRV 与心率趋势': 'HRV- und Pulsverlauf unter „Verlauf“ ansehen',
 
   // app/speed/index.tsx
+  '冲刺记录没加载出来': 'Die Sprint-Einträge wurden nicht geladen',
   '冲刺': 'Sprint',
   '最近 {def} s': 'Zuletzt {def} s',
   '还没测过': 'Noch nicht getestet',
@@ -851,6 +854,7 @@ export const de: Record<string, string> = {
   '训练计划里的深蹲会按估算 1RM 推荐重量。': 'Kniebeugen im Trainingsplan richten sich nach dem geschätzten 1RM.',
 
   // app/vbt/index.tsx
+  'VBT 记录没加载出来': 'Die VBT-Einträge wurden nicht geladen',
   '地面': 'Boden',
   '悬垂': 'Hang',
   '发力位': 'Power-Position',

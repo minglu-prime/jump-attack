@@ -1,8 +1,9 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { LoadFailed } from '@/components/ui';
 import { latestResults, type SessionResult } from '@/db/repo';
 import { formatValue, getCategory } from '@/domain/metrics';
 import { asymmetry, MOBILITY_PAIRS } from '@/domain/mobility';
@@ -16,15 +17,39 @@ export default function Mobility() {
   const db = useSQLiteContext();
   const { current } = useAthlete();
   const [latest, setLatest] = useState<Record<string, SessionResult>>({});
+  const [error, setError] = useState<string | null>(null);
+  const reqRef = useRef(0);
+  const aliveRef = useRef(true);
 
-  useFocusEffect(
-    useCallback(() => {
-      if (current) latestResults(db, current.id, 'mob_%').then(setLatest);
-    }, [db, current]),
-  );
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  const load = useCallback(() => {
+    if (!current) return;
+    const id = ++reqRef.current;
+    latestResults(db, current.id, 'mob_%').then(
+      (rows) => {
+        if (!aliveRef.current || reqRef.current !== id) return;
+        setLatest(rows);
+        setError(null);
+      },
+      (e) => {
+        if (!aliveRef.current || reqRef.current !== id) return;
+        console.error('Could not load mobility results:', e);
+        setError(String(e));
+      },
+    );
+  }, [db, current]);
+
+  useFocusEffect(load);
 
   return (
     <ScrollView contentContainerStyle={styles.content}>
+      {error && <LoadFailed title={tr('灵活度记录没加载出来')} error={error} onRetry={load} />}
       <View style={styles.table}>
         <View style={[styles.row, styles.head]}>
           <Text style={[text.caption, { flex: 1 }]}>{tr('测试项目')}</Text>
