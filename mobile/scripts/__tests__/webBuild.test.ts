@@ -33,3 +33,34 @@ it('copies the product page into dist/intro/', () => {
   expect(fs.readFileSync(path.join(dist, 'intro', 'index.html'), 'utf8')).toBe('<h1>Jump Attack</h1>');
   expect(fs.readFileSync(path.join(dist, 'intro', 'assets', 'home.webp'), 'utf8')).toBe('img');
 });
+
+it('registers /sw.js in expo start --web when not cross-origin isolated, and uses BASE_URL in built HTML', () => {
+  const indexHtml = fs.readFileSync(path.resolve(__dirname, '../../public/index.html'), 'utf8');
+
+  function runInlineScript(html: string, crossOriginIsolated: boolean) {
+    const match = /<script>([\s\S]*?)<\/script>/.exec(html);
+    if (!match) throw new Error('missing inline script in public/index.html');
+    const register = jest.fn(() => Promise.resolve());
+    const navigatorMock = {
+      storage: { persist: jest.fn() },
+      serviceWorker: { register, controller: {}, addEventListener: jest.fn() },
+    };
+    const sessionStorageMock = { getItem: jest.fn(() => '1'), setItem: jest.fn(), removeItem: jest.fn() };
+    const locationMock = { reload: jest.fn() };
+    const fn = new Function('navigator', 'self', 'sessionStorage', 'location', 'console', match[1]);
+    fn(navigatorMock, { crossOriginIsolated }, sessionStorageMock, locationMock, console);
+    return register;
+  }
+
+  // Dev server (`expo start --web`, unreplaced %BASE_URL%) missing COOP/COEP headers: must register /sw.js.
+  const devNoHeaders = runInlineScript(indexHtml, false);
+  expect(devNoHeaders).toHaveBeenCalledWith('/sw.js', { scope: '/' });
+
+  // Dev server already sending COOP/COEP headers: no need to register the service worker.
+  const devIsolated = runInlineScript(indexHtml, true);
+  expect(devIsolated).not.toHaveBeenCalled();
+
+  // Production build with sub-path: registers under the sub-path scope.
+  const prodSubpath = runInlineScript(finishHtml(indexHtml, '/jump-attack'), false);
+  expect(prodSubpath).toHaveBeenCalledWith('/jump-attack/sw.js', { scope: '/jump-attack/' });
+});

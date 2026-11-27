@@ -18,21 +18,29 @@
       // with COOP/COEP headers. GitHub Pages can't send them, so sw.js adds them and also keeps the app working offline.
       (function () {
         var base = '%BASE_URL%';
+        var isDev = base.charAt(0) === '%';
+        var scope = isDev ? '/' : base;
         if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
-        // Unreplaced placeholder: `expo start --web`, whose dev server sends the headers itself.
-        if (base.charAt(0) === '%' || !('serviceWorker' in navigator)) return;
+        if (!('serviceWorker' in navigator)) return;
+        // Under `expo start --web` (unreplaced %BASE_URL%), only register sw.js when the dev server did not send COOP/COEP.
+        if (isDev && self.crossOriginIsolated) return;
         var key = 'jump-attack-isolation-reload';
         if (self.crossOriginIsolated) sessionStorage.removeItem(key);
-        navigator.serviceWorker.register(base + 'sw.js', { scope: base }).then(function () {
-          // First visit: this page arrived before the worker could add the headers. Reload once, never in a loop.
-          if (self.crossOriginIsolated || sessionStorage.getItem(key)) return;
-          function reload() {
-            sessionStorage.setItem(key, '1');
-            location.reload();
-          }
-          if (navigator.serviceWorker.controller) reload();
-          else navigator.serviceWorker.addEventListener('controllerchange', reload);
-        });
+        navigator.serviceWorker
+          .register(scope + 'sw.js', { scope: scope })
+          .then(function () {
+            // First visit: this page arrived before the worker could add the headers. Reload once, never in a loop.
+            if (self.crossOriginIsolated || sessionStorage.getItem(key)) return;
+            function reload() {
+              sessionStorage.setItem(key, '1');
+              location.reload();
+            }
+            if (navigator.serviceWorker.controller) reload();
+            else navigator.serviceWorker.addEventListener('controllerchange', reload);
+          })
+          .catch(function (err) {
+            console.error('Service worker registration failed:', err);
+          });
       })();
     </script>
     <!-- The `react-native-web` recommended style reset: https://necolas.github.io/react-native-web/docs/setup/#root-element -->
