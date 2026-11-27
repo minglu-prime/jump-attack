@@ -2011,4 +2011,8 @@ export const de: Record<string, string> = {
   '深蹲 · 高翻 · 高拉 · 深蹲跳 · 药球下砸': 'Kniebeuge · Umsetzen · Zug · Squat Jump · Medizinball-Slam',
   '药球下砸': 'Medizinball-Slam',
   '球从头顶高度砸到地面的平均速度，看上肢和躯干的爆发力': 'Mittlere Ballgeschwindigkeit von Kopfhöhe bis zum Boden: Schnellkraft von Oberkörper und Rumpf',
+
+  // components/WebUnsupported.tsx
+  '网页版暂不支持此功能': 'In der Web-App nicht verfügbar',
+  '这个页面需要手机端相机、本地视频分析或导出功能，请用 iPhone 的 Expo Go 打开。': 'Diese Seite braucht die Handykamera, lokale Videoanalyse oder den Videoexport. Öffne sie in Expo Go auf dem iPhone.',
 };

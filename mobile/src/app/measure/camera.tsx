@@ -12,8 +12,10 @@ import { Icon } from '@/components/Icon';
 import { FadeIn } from '@/components/motion';
 import { PoseCamera, type CameraErrorStage, type CameraInfo, type PoseCameraHandle, type Recorded } from '@/components/PoseCamera';
 import { Button, Digits } from '@/components/ui';
+import { WebUnsupported } from '@/components/WebUnsupported';
 import { getMetric } from '@/domain/metrics';
 import { decimal, tr } from '@/i18n';
+import { isWeb } from '@/media/runtime';
 import { dropTake, dropTestTakes } from '@/media/takes';
 import { colors, fonts, radius } from '@/theme';
 
@@ -53,6 +55,11 @@ const clockText = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 
  * second, so the slow-motion import stays the way to film a jump for the most accurate numbers.
  */
 export default function TestCamera() {
+  if (isWeb) return <WebUnsupported />;
+  return <TestCameraNative />;
+}
+
+function TestCameraNative() {
   const { to, ...pass } = useLocalSearchParams<{ to: string; metric?: string; lift?: string; session: string; load?: string }>();
   const next: Next = NEXT.find((n) => n === to) ?? '/measure/analyse';
   const lift = next === '/vbt/track';

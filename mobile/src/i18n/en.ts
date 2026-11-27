@@ -2011,4 +2011,8 @@ export const en: Record<string, string> = {
   '深蹲 · 高翻 · 高拉 · 深蹲跳 · 药球下砸': 'Squat · power clean · high pull · squat jump · med-ball slam',
   '药球下砸': 'Med-ball slam',
   '球从头顶高度砸到地面的平均速度，看上肢和躯干的爆发力': 'Mean ball speed from head height to the floor: upper-body and trunk power',
+
+  // components/WebUnsupported.tsx
+  '网页版暂不支持此功能': 'Not available in the web app',
+  '这个页面需要手机端相机、本地视频分析或导出功能，请用 iPhone 的 Expo Go 打开。': 'This screen needs the phone camera, local video analysis or video export. Open it in Expo Go on iPhone.',
 };

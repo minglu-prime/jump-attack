@@ -12,11 +12,13 @@ import { Icon } from '@/components/Icon';
 import { FadeIn } from '@/components/motion';
 import { PoseCamera, type CameraErrorStage, type CameraFrame, type CameraInfo, type PoseCameraHandle, type Recorded } from '@/components/PoseCamera';
 import { Button, Digits } from '@/components/ui';
+import { WebUnsupported } from '@/components/WebUnsupported';
 import { decodePose } from '@/domain/pose';
 import { checkSetup, SETUP_CHECKS, type GravitySample, type SetupCheck, type SetupFrame, type SetupState } from '@/domain/poseSetup';
 import { decimal, speechLanguage, tr } from '@/i18n';
 import { startGravity, type Vec } from '@/media/gravity';
 import { MAX_TAKE_S } from '@/media/poseCameraHtml';
+import { isWeb } from '@/media/runtime';
 import { dropTake } from '@/media/takes';
 import { colors, fonts, radius } from '@/theme';
 
@@ -59,6 +61,11 @@ const clockText = (s: number) => `00:${String(Math.floor(s)).padStart(2, '0')}`;
  * button wakes once they have held. A take goes on to the analysis screen in this one's place.
  */
 export default function TechniqueCamera() {
+  if (isWeb) return <WebUnsupported />;
+  return <TechniqueCameraNative />;
+}
+
+function TechniqueCameraNative() {
   // A dunk attempt's rim and ball, when filmed from the attempts screen: passed on, to be saved with the analysis.
   const { session, rim, ball } = useLocalSearchParams<{ session: string; rim?: string; ball?: string }>();
   useKeepAwake();
