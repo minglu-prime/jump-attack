@@ -266,6 +266,77 @@ describe('automatic take-off and landing', () => {
     expect(analyseCoarse(video, req, frames, 'jump')).toEqual({ ok: false, problem: 'shaky' });
   });
 
+  it('gives up when the camera moves continuously from start to finish', () => {
+    const video = { width: 160, height: 90, frames: 24, captureFps: 24 };
+    const req = coarseRequest(video);
+    let seed = 1;
+    const texture = Array.from({ length: 170 * 90 }, () => (seed = (seed * 16807) % 2147483647) % 256);
+    const frames = req.frames.map((f): Grey => {
+      const data = new Uint8Array(160 * 90);
+      const dx = (f * 2) % 9;
+      for (let y = 0; y < 90; y++) for (let x = 0; x < 160; x++) data[y * 160 + x] = texture[y * 170 + x + dx];
+      return { w: 160, h: 90, data };
+    });
+    expect(analyseCoarse(video, req, frames, 'jump')).toEqual({ ok: false, problem: 'shaky' });
+  });
+
+  it('does not call a still camera shaky when scattered background changes add up to over half the picture', () => {
+    // On a gym tripod, overhead LED glare and background specks at different moments can touch > 50 % of pixels over a
+    // clip (`count >= 2` union), while no single frame changes more than ~10 % of the picture.
+    const o = defaultScene('cmj', { width: 960, durationS: 4, takeoffS: 2.0019, shadow: 0.4 });
+    const video = { width: o.width, height: o.height, frames: Math.floor(o.durationS * o.fps), captureFps: o.fps };
+    const req = coarseRequest(video);
+    const coarseFrames = req.frames.map((f, k) => {
+      const img = renderScene(o, f, req.rect, req.w, req.h);
+      // 72 disjoint 10×11 patches on the right (7,920 px + athlete > 50 % of 160×107), two lit per pair of samples.
+      const group = Math.floor(k / 2);
+      if (group < 36) {
+        for (const id of [group * 2, group * 2 + 1]) {
+          const x0 = 52 + (id % 9) * 12;
+          const y0 = Math.floor(id / 9) * 13;
+          for (let y = y0; y < y0 + 11; y++) for (let x = x0; x < x0 + 10; x++) img.data[y * req.w + x] = Math.min(255, img.data[y * req.w + x] + 45);
+        }
+      }
+      return img;
+    });
+    const coarse = analyseCoarse(video, req, coarseFrames, 'jump');
+    expect(coarse.ok).toBe(true);
+    if (!coarse.ok) return;
+    const fine = analyseFine(coarse.plan, coarse.plan.request.frames.map((f) => renderScene(o, f, coarse.plan.request.rect, coarse.plan.request.w, coarse.plan.request.h)));
+    expect(fine.ok).toBe(true);
+    if (!fine.ok) return;
+    const truth = sceneTruth(o);
+    expect(Math.abs(fine.jumps[0].marks[0] - truth.takeoff)).toBeLessThanOrEqual(1);
+    expect(Math.abs(fine.jumps[0].marks[1] - truth.landing)).toBeLessThanOrEqual(1);
+  });
+
+  it('ignores lens occlusion at the start and end of an uncut self-filmed tripod clip', () => {
+    // Pressing record and stop right in front of a tripod phone covers most of the frame at both ends, while the
+    // middle of the clip is completely still.
+    const o = defaultScene('cmj', { durationS: 6, takeoffS: 2.8019, flightS: 0.5017, shadow: 0.4 });
+    const video = { width: o.width, height: o.height, frames: Math.floor(o.durationS * o.fps), captureFps: o.fps };
+    const grab = (r: FrameRequest) =>
+      r.frames.map((f) => {
+        const img = renderScene(o, f, r.rect, r.w, r.h);
+        const t = f / o.fps;
+        if (t < 0.8 || t > 5.2) {
+          const w0 = Math.round(img.w * 0.85);
+          for (let y = 0; y < img.h; y++) for (let x = 0; x < w0; x++) img.data[y * img.w + x] = ((x >> 2) + (y >> 2)) % 2 ? 20 : 235;
+        }
+        return img;
+      });
+    const req = coarseRequest(video);
+    const coarse = analyseCoarse(video, req, grab(req), 'jump');
+    expect(coarse.ok).toBe(true);
+    if (!coarse.ok) return;
+    const fine = analyseFine(coarse.plan, grab(coarse.plan.request));
+    expect(fine.ok).toBe(true);
+    if (!fine.ok) return;
+    const truth = sceneTruth(o);
+    expect(Math.abs(fine.jumps[0].marks[0] - truth.takeoff)).toBeLessThanOrEqual(1);
+    expect(Math.abs(fine.jumps[0].marks[1] - truth.landing)).toBeLessThanOrEqual(1);
+  });
+
   it('reports a clip with no jump', () => {
     const r = detect(defaultScene('cmj', { takeoffS: 9, durationS: 2 }));
     expect(r).toEqual({ ok: false, problem: 'no-jump' });

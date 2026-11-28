@@ -17,7 +17,7 @@ const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), dismi
 const mockWeb: { props: Record<string, any> | null; inject: jest.Mock; reload: jest.Mock } = { props: null, inject: jest.fn(), reload: jest.fn() };
 // The pose page, loaded only when the strip under the feet finds nothing.
 const mockPose: { props: Record<string, any> | null; inject: jest.Mock; reload: jest.Mock; ready: boolean } = { props: null, inject: jest.fn(), reload: jest.fn(), ready: false };
-const mockState: { scene: SceneOptions; params: Record<string, string> } = { scene: defaultScene('cmj'), params: {} };
+const mockState: { scene: SceneOptions; params: Record<string, string>; occludeEnds?: boolean } = { scene: defaultScene('cmj'), params: {} };
 
 jest.mock('expo-sqlite', () => ({ useSQLiteContext: () => mockDb }));
 jest.mock('@/state/athlete', () => ({ useAthlete: () => ({ current: { id: 1, name: '我自己', standing_reach_cm: null } }) }));
@@ -91,7 +91,14 @@ async function post(m: unknown) {
 async function answerGrab(n: number) {
   const call = JSON.parse(/window\.grab\((.*)\); true;/.exec(mockWeb.inject.mock.calls[n][0])![1]);
   for (let i = 0; i < call.frames.length; i += 20) {
-    const batch = call.frames.slice(i, i + 20).map((f: number) => renderScene(mockState.scene, f, call.rect, call.w, call.h).data);
+    const batch = call.frames.slice(i, i + 20).map((f: number) => {
+      const img = renderScene(mockState.scene, f, call.rect, call.w, call.h);
+      if (mockState.occludeEnds && (f / mockState.scene.fps < 0.4 || f / mockState.scene.fps > mockState.scene.durationS - 0.4)) {
+        const w0 = Math.round(img.w * 0.85);
+        for (let y = 0; y < img.h; y++) for (let x = 0; x < w0; x++) img.data[y * img.w + x] = ((x >> 2) + (y >> 2)) % 2 ? 20 : 235;
+      }
+      return img.data;
+    });
     const bytes = Buffer.concat(batch.map((b: Uint8Array) => Buffer.from(b)));
     await post({ type: 'frames', id: call.id, from: i, w: call.w, h: call.h, data: bytes.toString('base64') });
   }
@@ -165,6 +172,7 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
+  mockState.occludeEnds = false;
   await act(async () => r?.unmount());
   mockRouter.replace.mockClear();
 });
@@ -326,6 +334,18 @@ it('falls back to the skeleton when the strip under the feet finds no jump: a la
   const truth = sceneEvents(scene)[0];
   expect(Math.abs(frameOf('起跳') - truth.takeoff)).toBeLessThanOrEqual(1);
   expect(Math.abs(frameOf('落地') - truth.landing)).toBeLessThanOrEqual(1);
+});
+
+it('reaches the skeleton fallback on an uncut tripod clip with start and end lens occlusion', async () => {
+  const scene = defaultScene('cmj', { landShiftPx: 50 });
+  await open(scene, { metric: 'cmj', session: 'cmj-pose-uncut' });
+  mockState.occludeEnds = true;
+  await press(r.root, '开始分析');
+  await answerAll();
+  expect(mockPose.inject.mock.calls.some(([js]) => js.startsWith('window.everyone('))).toBe(true);
+  const shown = texts(r.root);
+  expect(shown).not.toContain('画面在晃');
+  expect(shown).toContain('认出 1 跳，计入 1 跳');
 });
 
 it('says the skeleton could not start when the strip finds nothing and the pose page fails', async () => {

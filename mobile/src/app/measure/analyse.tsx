@@ -259,6 +259,7 @@ function AnalyseNative() {
   async function analyse() {
     if (!clip || !reader.current || !kind) return;
     setArmed(null);
+    setBox(null);
     const video = { width: clip.width, height: clip.height, frames: total, captureFps: fps };
     const opts: CoarseOptions = { range: span, ...(target ? { target } : {}), rebound: kind === 'repeat' };
     const req = coarseRequest(video, opts);

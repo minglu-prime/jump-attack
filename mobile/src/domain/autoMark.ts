@@ -130,27 +130,60 @@ export function analyseCoarse(
   kind: DetectKind,
   opts: CoarseOptions = {},
 ): { ok: true; plan: FinePlan } | { ok: false; problem: DetectProblem } {
-  const n = frames.length;
-  if (n < 8) return { ok: false, problem: 'no-jump' };
+  if (frames.length < 8) return { ok: false, problem: 'no-jump' };
   const { w, h } = req;
-  const step = n > 1 ? req.frames[1] - req.frames[0] : 1;
+  const pixels = w * h;
+  const step = frames.length > 1 ? req.frames[1] - req.frames[0] : 1;
 
-  // Where the athlete is: pixels that differ from the clip's median picture in more than one sample, each row's
-  // brightness matched first so mains flicker doesn't drown the legs.
-  const bg = medianOf(frames);
-  const norm = frames.map((f) => rowMatched(f, bg));
-  const sigma = noiseSigma(norm, bg);
-  const thr = max(15, 4 * sigma);
-  const count = new Uint16Array(w * h);
-  for (const f of norm) for (let p = 0; p < w * h; p++) if (abs(f[p] - bg.data[p]) > thr) count[p]++;
-  const active = new Uint8Array(w * h);
-  let activeCount = 0;
-  for (let p = 0; p < w * h; p++)
-    if (count[p] >= 2) {
-      active[p] = 1;
-      activeCount++;
-    }
-  if (activeCount > 0.5 * w * h) return { ok: false, problem: 'shaky' };
+  const pass = (fs: Grey[]) => {
+    const bg = medianOf(fs);
+    const norm = fs.map((f) => rowMatched(f, bg));
+    const sigma = noiseSigma(norm, bg);
+    // Sensor noise on an 8-bit clip is a few grey levels; a moving camera makes `sigma` huge across the whole picture,
+    // which uncapped would push `thr` past 255 and hide the motion.
+    const thr = max(15, 4 * min(sigma, 8));
+    const count = new Uint16Array(pixels);
+    const moved = norm.map((f) => {
+      let c = 0;
+      for (let p = 0; p < pixels; p++) {
+        if (abs(f[p] - bg.data[p]) > thr) {
+          count[p]++;
+          c++;
+        }
+      }
+      return c;
+    });
+    return { count, moved };
+  };
+
+  // Uncut self-filmed tripod clips often start and end with the athlete right in front of the lens pressing record and
+  // stop, covering most of the picture there while the phone sits completely still through the middle.
+  let sampleFrames = frames;
+  let frameNums = req.frames;
+  let { count, moved } = pass(sampleFrames);
+  const third = Math.floor(sampleFrames.length / 3);
+  let trimA = 0;
+  for (let k = 0; k < third; k++) if (moved[k] > 0.5 * pixels) trimA = k + 1;
+  if (trimA > 0) while (trimA < sampleFrames.length && moved[trimA] > 0.25 * pixels) trimA++;
+  let trimB = sampleFrames.length - 1;
+  for (let k = sampleFrames.length - 1; k > sampleFrames.length - 1 - third; k--) if (moved[k] > 0.5 * pixels) trimB = k - 1;
+  if (trimB < sampleFrames.length - 1) while (trimB >= trimA && moved[trimB] > 0.25 * pixels) trimB--;
+  if (trimA > 0 || trimB < sampleFrames.length - 1) {
+    if (trimB - trimA + 1 < 8) return { ok: false, problem: 'shaky' };
+    sampleFrames = sampleFrames.slice(trimA, trimB + 1);
+    frameNums = frameNums.slice(trimA, trimB + 1);
+    ({ count, moved } = pass(sampleFrames));
+  }
+  const n = sampleFrames.length;
+
+  // A moving camera shifts over half the picture in the same frame; overhead glare or passers-by over a still clip only
+  // add up across separate frames, never in one.
+  let shakyFrames = 0;
+  for (const m of moved) if (m > 0.5 * pixels) shakyFrames++;
+  if (shakyFrames >= 2) return { ok: false, problem: 'shaky' };
+
+  const active = new Uint8Array(pixels);
+  for (let p = 0; p < pixels; p++) if (count[p] >= 2) active[p] = 1;
   const target = opts.target ? { x: (opts.target.x * w) / v.width, y: (opts.target.y * h) / v.height } : undefined;
   const person = keepPerson(active, w, h, target);
   if (!person) return { ok: false, problem: 'no-jump' };
@@ -182,14 +215,14 @@ export function analyseCoarse(
   xa = max(0, xa);
   xb = min(w - 1, xb);
   const band: Rect = { x: xa, y: y0, w: xb - xa + 1, h: y1 - y0 + 1 };
-  const strips = frames.map((f) => crop(f, band));
+  const strips = sampleFrames.map((f) => crop(f, band));
 
   const samplesPerS = v.captureFps / step;
   const contact = contactSeries(strips, bareFloor(strips), 1, 3, 0);
   const flights = findFlights(contact, samplesPerS);
-  const first = req.frames[0];
-  const lastFrame = min(v.frames - 1, req.frames[n - 1] + step - 1);
-  const f = (k: number) => req.frames[max(0, min(n - 1, k))];
+  const first = frameNums[0];
+  const lastFrame = min(v.frames - 1, frameNums[n - 1] + step - 1);
+  const f = (k: number) => frameNums[max(0, min(n - 1, k))];
   // Two samples either side, at the usual rate: the coarse pass can misjudge a sample next to the event. Sampling rebounds
   // twice as densely doesn't make it misjudge less. Rebounds push off the forefoot, whose mirror image on a glossy floor
   // a codec smears into the floor in the small coarse pictures, and the coarse pass then sees a take-off a sample or two
@@ -210,8 +243,8 @@ export function analyseCoarse(
       if (p === 0 || (fl.from - p - 1) / samplesPerS > MAX_CONTACT_S) continue;
       touchdown = around(p - 1, p);
     }
-    const a = req.frames[fl.from];
-    const b = req.frames[fl.to];
+    const a = frameNums[fl.from];
+    const b = frameNums[fl.to];
     jumps.push({
       ...(touchdown ? { touchdown } : {}),
       takeoff: around(fl.from - 1, fl.from),
