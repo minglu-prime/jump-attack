@@ -13,7 +13,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { compile, encode, serve } = require('./lib');
+const { compile, encode, launchBrowser, serve } = require('./lib');
 
 const args = process.argv.slice(2);
 const OUT = path.resolve(args.includes('--out') ? args[args.indexOf('--out') + 1] : fs.mkdtempSync(path.join(os.tmpdir(), 'jump-export-')));
@@ -37,9 +37,8 @@ async function main() {
   const config = M('media/replayConfig').replayConfig({ def, kind: 'repeat', analysis, video: 'clip.mp4', fileFps: scene.fps, captureFps: scene.fps, from, to, date: new Date().toISOString().slice(0, 10), colors: COLORS, focus: { x: 60, y: 0, w: 220, h: 600 } });
   fs.writeFileSync(path.join(OUT, 'replay.html'), M('media/replayHtml').replayHtml(config));
 
-  const { chromium } = require('playwright');
   const srv = await serve(OUT, 0);
-  const browser = await chromium.launch();
+  const browser = await launchBrowser();
   const page = await browser.newPage({ viewport: { width: 360, height: 640 }, deviceScaleFactor: 2 });
   const messages = [];
   await page.exposeFunction('onReplayMessageFromPage', (m) => messages.push(m));

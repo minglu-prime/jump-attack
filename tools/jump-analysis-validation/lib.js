@@ -21,15 +21,45 @@ function compile(out, files) {
       files: files.map((f) => path.join(MOBILE, 'src', f)),
     }),
   );
-  const r = spawnSync('npx', ['tsc', '-p', config], { cwd: MOBILE, encoding: 'utf8' });
+  const tsc = path.join(MOBILE, 'node_modules/typescript/bin/tsc');
+  const r = spawnSync(process.execPath, [tsc, '-p', config], { cwd: MOBILE, encoding: 'utf8' });
   const missing = files.filter((f) => !fs.existsSync(path.join(build, f.replace(/\.ts$/, '.js'))));
   if (missing.length) throw new Error(`tsc wrote nothing for ${missing.join(', ')}:\n${r.stdout}${r.stderr}`);
-  // The app imports `@/x` for `src/x`.
+  // The app imports `@/x` for `src/x`, and poseLib imports `expo-*` packages for phone-only downloads.
   const resolve = Module._resolveFilename;
   Module._resolveFilename = function (req, ...rest) {
+    if (req.startsWith('expo-')) return req;
     return resolve.call(this, req.startsWith('@/') ? path.join(build, req.slice(2)) : req, ...rest);
   };
+  const load = Module._load;
+  Module._load = function (req, ...rest) {
+    if (req.startsWith('expo-')) return {};
+    return load.call(this, req, ...rest);
+  };
   return (name) => require(path.join(build, name));
+}
+
+function loadPlaywright() {
+  try {
+    return require('playwright');
+  } catch (e) {
+    const globalRoot = process.env.APPDATA ? path.join(process.env.APPDATA, 'npm/node_modules/playwright') : null;
+    if (globalRoot && fs.existsSync(globalRoot)) return require(globalRoot);
+    throw e;
+  }
+}
+
+/** Launches Playwright's Chromium, falling back to an installed Chrome when bundled Chromium isn't downloaded locally. */
+async function launchBrowser() {
+  const { chromium } = loadPlaywright();
+  try {
+    return await chromium.launch();
+  } catch (e) {
+    if (process.platform === 'win32' || process.platform === 'darwin') {
+      return chromium.launch({ channel: 'chrome', args: ['--disable-gpu', '--disable-accelerated-video-decode'] });
+    }
+    throw e;
+  }
 }
 
 /**
@@ -64,7 +94,7 @@ function encode(S, o, file) {
 
 /** A static file server with byte ranges (browsers only seek in media served with them). */
 function serve(root, port) {
-  const TYPES = { '.mp4': 'video/mp4', '.html': 'text/html' };
+  const TYPES = { '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.html': 'text/html' };
   return new Promise((resolve) => {
     const srv = http
       .createServer((q, s) => {
@@ -146,18 +176,98 @@ async function openReader(page, url) {
   return { width: ready.width, height: ready.height, grab };
 }
 
-/** The app's detection on one clip: both passes, with what the athlete chose (range, target, rebound). */
-async function detectClip(A, reader, { frames, fileFps, captureFps, kind, opts }) {
-  const info = { width: reader.width, height: reader.height, frames, captureFps };
-  const req = A.coarseRequest(info, opts);
-  const coarse = A.analyseCoarse(info, req, await reader.grab(req, fileFps), kind === 'drop' ? 'drop' : 'jump', opts);
-  if (!coarse.ok) return coarse;
-  const fine = A.analyseFine(coarse.plan, await reader.grab(coarse.plan.request, fileFps));
-  if (!fine.ok) return fine;
+/** Opens the app's pose-reading page (`media/poseReaderHtml.ts`) in a browser page for `--real` skeleton fallback. */
+async function openPoseReader(page, url) {
+  const inbox = [];
+  let wake = null;
+  await page.exposeFunction('__poseToNode', (m) => {
+    inbox.push(m);
+    if (wake) wake();
+  });
+  await page.addInitScript(() => (window.onPoseMessage = (m) => window.__poseToNode(m)));
+  const next = async (...types) => {
+    for (;;) {
+      const i = inbox.findIndex((m) => types.includes(m.type) || m.type === 'error');
+      if (i >= 0) return inbox.splice(i, 1)[0];
+      await new Promise((r) => (wake = r));
+    }
+  };
+  await page.goto(url);
+  const ready = await next('ready');
+  if (ready.type === 'error') throw new Error(ready.message);
+  let id = 0;
+  const ask = async (fn, body) => {
+    const reqId = ++id;
+    await page.evaluate(([name, call]) => window[name](call), [fn, { id: reqId, ...body }]);
+    const got = [];
+    for (;;) {
+      const m = await next('poses', 'done');
+      if (m.type === 'error') throw new Error(m.message);
+      if (m.type === 'done' && m.id === reqId) return got;
+      if (m.type === 'poses' && m.id === reqId) got.push(...m.items);
+    }
+  };
   return {
-    ok: true,
-    events: fine.jumps.map((j) => (j.marks.length === 3 ? { touchdown: j.marks[0], takeoff: j.marks[1], landing: j.marks[2], flags: j.flags } : { takeoff: j.marks[0], landing: j.marks[1], flags: j.flags })),
+    width: ready.width,
+    height: ready.height,
+    everyone: (frames, fps) => ask('everyone', { frames, fps }),
+    follow: (frames, fps, at) => ask('follow', { frames, fps, at }),
   };
 }
 
-module.exports = { compile, encode, encodeArgs, encodeAll, serve, openReader, detectClip, MOBILE };
+function toEvents(jumps) {
+  return jumps.map((j) => (j.marks.length === 3 ? { touchdown: j.marks[0], takeoff: j.marks[1], landing: j.marks[2], flags: j.flags } : { takeoff: j.marks[0], landing: j.marks[1], flags: j.flags }));
+}
+
+/** The skeleton fallback (`analyse.tsx` `byPose`) when the floor-strip coarse or fine pass cannot read a real clip. */
+async function detectClipByPose(A, poseMod, reader, openPose, { info, fileFps, captureFps, detectKind, opts, before }) {
+  const span = opts?.range ?? { from: 0, to: Math.max(0, info.frames - 1) };
+  const coarse = poseMod.PJ.poseCoarseFrames(info, { range: span, rebound: Boolean(opts?.rebound) });
+  const step = coarse.length > 1 ? coarse[1] - coarse[0] : 1;
+  let pose;
+  let wire;
+  let start;
+  try {
+    pose = await openPose();
+    if (opts?.target) start = { frame: opts.target.frame ?? coarse[Math.floor(coarse.length / 2)], at: opts.target };
+    else {
+      const look = [0.5, 0.25, 0.75].map((u) => coarse[Math.floor(u * (coarse.length - 1))]);
+      start = poseMod.PJ.startFrom(poseMod.TR.framesFromWire(await pose.everyone(look, fileFps), info.width, info.height, captureFps), info);
+    }
+    if (!start) return { ok: false, problem: before };
+    const { forward, backward } = poseMod.PJ.splitAt(coarse, start.frame);
+    const ahead = await pose.follow(forward, fileFps, start.at);
+    const behind = await pose.follow(backward, fileFps, start.at);
+    wire = [...ahead, ...behind];
+  } catch {
+    return { ok: false, problem: 'no-pose' };
+  }
+  const found = poseMod.PJ.findPoseJumps(poseMod.TR.framesFromWire(wire, info.width, info.height, captureFps), captureFps, { kind: detectKind, target: start.at });
+  if (!found.ok) return { ok: false, problem: before };
+  const plan = A.planFromPose(info, found.flights, detectKind, step, span);
+  const got = [];
+  for (const e of plan.events) got.push(await reader.grab(e.request, fileFps));
+  const r = A.analysePoseFine(plan, got);
+  if (!r.ok) return r;
+  return { ok: true, events: toEvents(r.jumps), via: 'pose' };
+}
+
+/** The app's detection on one clip: both passes, with optional skeleton fallback (`pose`) matching `analyse.tsx`. */
+async function detectClip(A, reader, { frames, fileFps, captureFps, kind, opts, pose }) {
+  const info = { width: reader.width, height: reader.height, frames, captureFps };
+  const detectKind = kind === 'drop' ? 'drop' : 'jump';
+  const req = A.coarseRequest(info, opts);
+  const coarse = A.analyseCoarse(info, req, await reader.grab(req, fileFps), detectKind, opts);
+  if (!coarse.ok) {
+    if (coarse.problem === 'shaky' || !pose) return coarse;
+    return detectClipByPose(A, pose.mod, reader, pose.open, { info, fileFps, captureFps, detectKind, opts, before: coarse.problem });
+  }
+  const fine = A.analyseFine(coarse.plan, await reader.grab(coarse.plan.request, fileFps));
+  if (!fine.ok) {
+    if (!pose) return fine;
+    return detectClipByPose(A, pose.mod, reader, pose.open, { info, fileFps, captureFps, detectKind, opts, before: fine.problem });
+  }
+  return { ok: true, events: toEvents(fine.jumps), via: 'strip' };
+}
+
+module.exports = { compile, encode, encodeArgs, encodeAll, serve, launchBrowser, openReader, openPoseReader, detectClip, MOBILE };

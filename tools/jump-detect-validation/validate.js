@@ -188,7 +188,6 @@ function stats(xs) {
 const heightCm = (t) => (9.81 * t * t) / 8 * 100;
 
 async function main() {
-  const { chromium } = require('playwright');
   const { A, S, H } = compile();
   const cases = [];
   if (REAL) {
@@ -223,7 +222,7 @@ async function main() {
   }
 
   const srv = await serve(OUT, 8199);
-  const browser = await chromium.launch();
+  const browser = await lib.launchBrowser();
   const results = [];
   for (const c of cases) {
     const html = `${c.name}.html`;

@@ -30,7 +30,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { compile, encodeAll, openReader, detectClip, serve } = require('./lib');
+const { compile, encodeAll, launchBrowser, openReader, openPoseReader, detectClip, serve } = require('./lib');
 
 const args = process.argv.slice(2);
 const opt = (name, dflt) => (args.includes(name) ? args[args.indexOf(name) + 1] : dflt);
@@ -131,25 +131,37 @@ function metricsOf(jump) {
   return o;
 }
 
-async function runAll(cases, A, H) {
+async function runAll(cases, A, H, poseMod = null) {
   const srv = await serve(OUT, 0);
-  const { chromium } = require('playwright');
-  const browser = await chromium.launch();
+  const browser = await launchBrowser();
   for (const c of cases) {
     for (const v of c.videos) {
       const html = `${v.name}.html`;
       fs.writeFileSync(path.join(OUT, html), H.frameGrabberHtml({ video: v.file, bg: '#17130E', accent: '#D9541E' }));
       const page = await browser.newPage();
+      let posePage = null;
       const t0 = Date.now();
       try {
         const reader = await openReader(page, `http://127.0.0.1:${srv.address().port}/${html}`);
-        v.result = await detectClip(A, reader, { frames: v.frames, fileFps: c.fileFps, captureFps: c.captureFps, kind: c.kind, opts: c.opts });
+        const pose = poseMod
+          ? {
+              mod: poseMod,
+              open: async () => {
+                const poseHtml = `${v.name}.pose.html`;
+                fs.writeFileSync(path.join(OUT, poseHtml), poseMod.PR.poseReaderHtml({ video: v.file, bg: '#17130E', accent: '#D9541E' }));
+                posePage = await browser.newPage();
+                return openPoseReader(posePage, `http://127.0.0.1:${srv.address().port}/${poseHtml}`);
+              },
+            }
+          : null;
+        v.result = await detectClip(A, reader, { frames: v.frames, fileFps: c.fileFps, captureFps: c.captureFps, kind: c.kind, opts: c.opts, pose });
       } catch (e) {
         v.result = { ok: false, problem: 'error', message: String(e) };
       }
       v.ms = Date.now() - t0;
+      if (posePage) await posePage.close();
       await page.close();
-      console.log(v.name.padEnd(16), v.result.ok ? `${v.result.events.length} jumps, ${(v.ms / 1000).toFixed(1)} s` : `FAILED ${v.result.problem} ${v.result.message ?? ''}`);
+      console.log(v.name.padEnd(16), v.result.ok ? `${v.result.events.length} jumps${v.result.via === 'pose' ? ' (pose)' : ''}, ${(v.ms / 1000).toFixed(1)} s` : `FAILED ${v.result.problem} ${v.result.message ?? ''}`);
     }
   }
   await browser.close();
@@ -269,7 +281,7 @@ async function real(M) {
     };
     return { name: path.parse(c.file).name, file: c.file, kind: c.kind || 'jump', boxCm: num(c.box_cm), fileFps: n / (d || 1), captureFps: Number(c.fps), opts, videos: [{ name: path.parse(c.file).name, file: mp4, frames }] };
   });
-  await runAll(cases, A, H);
+  await runAll(cases, A, H, { PJ: M('domain/poseJump'), TR: M('domain/techniqueRead'), PR: M('media/poseReaderHtml') });
 
   const byRef = { hand: [], arcus: [], handVsArcus: [] };
   const within = [];
@@ -312,7 +324,9 @@ async function real(M) {
 
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
-  const M = compile(OUT, ['domain/autoMark.ts', 'domain/jumpAnalysis.ts', 'domain/agreement.ts', 'domain/testing/jumpScene.ts', 'media/frameGrabberHtml.ts']);
+  const files = ['domain/autoMark.ts', 'domain/jumpAnalysis.ts', 'domain/agreement.ts', 'domain/testing/jumpScene.ts', 'media/frameGrabberHtml.ts'];
+  if (REAL) files.push('domain/poseJump.ts', 'domain/techniqueRead.ts', 'media/poseReaderHtml.ts');
+  const M = compile(OUT, files);
   const r = REAL ? await real(M) : await synthetic(M);
   fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(r.json, null, 2));
   fs.writeFileSync(path.join(OUT, 'report.md'), r.md);
