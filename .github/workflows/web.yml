@@ -1,5 +1,5 @@
 # Builds the web version (plus the product page in site/, served at /intro/) on every PR and publishes main to GitHub Pages:
-# https://sam18069272581.github.io/jump-attack/
+# https://minglu-prime.github.io/jump-attack/
 # One-time setup: repo Settings → Pages → Source: "GitHub Actions".
 name: Web
 

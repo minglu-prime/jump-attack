@@ -5,8 +5,8 @@
 <img src="docs/assets/banner.png" alt="Jump Attack · 弹跳训练：测出离扣篮线差多少，找到短板，练回来" width="880">
 
 <p>
-<a href="https://sam18069272581.github.io/jump-attack/intro/"><img src="https://img.shields.io/badge/产品介绍-中文_%7C_English-D9541E?style=flat-square&labelColor=17130E" alt="产品介绍"></a>
-<a href="https://sam18069272581.github.io/jump-attack/"><img src="https://img.shields.io/badge/网页版-直接打开-2340C8?style=flat-square&labelColor=17130E" alt="网页版"></a>
+<a href="https://minglu-prime.github.io/jump-attack/intro/"><img src="https://img.shields.io/badge/产品介绍-中文_%7C_English-D9541E?style=flat-square&labelColor=17130E" alt="产品介绍"></a>
+<a href="https://minglu-prime.github.io/jump-attack/"><img src="https://img.shields.io/badge/网页版-直接打开-2340C8?style=flat-square&labelColor=17130E" alt="网页版"></a>
 <img src="https://img.shields.io/badge/Expo_SDK-58-2340C8?style=flat-square&labelColor=17130E" alt="Expo SDK 58">
 <img src="https://img.shields.io/badge/React_Native-0.88-2340C8?style=flat-square&labelColor=17130E" alt="React Native 0.88">
 <img src="https://img.shields.io/badge/TypeScript-6.0-2340C8?style=flat-square&labelColor=17130E" alt="TypeScript 6.0">
@@ -59,15 +59,20 @@ flowchart LR
 
 ## 怎么打开
 
-三种方式，**都不用 Xcode，也不用开发者账号**：
+四种方式，**使用时都不用 Xcode，也不用 Apple / Google 开发者账号**：
 
 | 方式 | 适合 | 怎么开 |
 |---|---|---|
-| 🌐 **网页版** | 马上看一眼、给别人演示 | iPhone Safari 打开 **[sam18069272581.github.io/jump-attack](https://sam18069272581.github.io/jump-attack/)**，「分享 → 添加到主屏幕」后全屏使用 |
+| 🤖 **安卓 APK** | 安卓手机独立使用，无需 Expo Go 或常开电脑 | 手机打开 **[APK 下载链接](https://expo.dev/artifacts/eas/9GMlqI86QM1wnT8yYxiGaRc8cn0KllQ6lZ3azELBWUc.apk)**，下载后允许该浏览器安装应用，再安装；[扫码与详细步骤](docs/android-install.md) |
+| 🌐 **网页版** | 马上看一眼、给别人演示 | iPhone Safari 打开 **[minglu-prime.github.io/jump-attack](https://minglu-prime.github.io/jump-attack/)**，「分享 → 添加到主屏幕」后全屏使用 |
 | 📱 **Expo Go 云端版** | 自己天天用，不开电脑 | Expo Go 登录自己的 Expo 账号，打开 `exp://u.expo.dev/589a8a7c-8269-46a9-a6f1-a9fa25be2636?channel-name=main` |
 | 💻 **电脑启动** | 改代码、看最新分支 | 见下面的折叠块 |
 
-网页版和云端版在代码合并进 `main` 后由 GitHub Actions 自动更新。三种方式各存各的数据，在「我的 → 数据备份与同步」登录同一个邮箱就能互相同步。
+网页版和 Expo Go 云端版在代码合并进 `main` 后由 GitHub Actions 自动更新；当前 APK 使用 `preview` 渠道，不会随 `main` 自动更新。APK 为 1.0.0，约 116 MB；Expo 标注构建保留至 **2026-12-14**，链接失效时需要重新提供安装包。
+
+**第一次用**：在「我的」填写体重、站立摸高和扣篮目标并保存 → 在首页进入相应测试，手填结果或导入视频 → 查看扣篮诊断，选择训练计划并记录今日训练。
+
+各入口的数据独立保存。已有 Expo Go 或网页版记录时，在「我的 → 数据备份与同步」用同一邮箱恢复，或先导出备份文件，再到 APK 中恢复。恢复会替换当前记录，录像文件需另行保存；[迁移与更新说明](docs/android-install.md)。
 
 <details>
 <summary><b>💻 用电脑启动（Expo Go 扫码）</b></summary>
@@ -150,7 +155,7 @@ npm test && npm run typecheck && npm run lint  # 提交前全部要过
 
 ## 文档
 
-- [产品介绍页](https://sam18069272581.github.io/jump-attack/intro/)：中英双语，源码在 [site/](site/)
+- [产品介绍页](https://minglu-prime.github.io/jump-attack/intro/)：中英双语，源码在 [site/](site/)
 - [系统方案](docs/system-design.md)：闭环设计、数据模型、开源选型
 - [UI 设计稿](https://claude.ai/artifact/TdA5bEMuYhctBQhrrQeKv9)：源文件在 [design/](design/)
 - [隐私说明](docs/privacy.md)

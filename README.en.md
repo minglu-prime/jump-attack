@@ -5,8 +5,8 @@
 <img src="docs/assets/banner.en.png" alt="Jump Attack · Vertical jump training: find the gap to the dunk line, fix the weakness, dunk" width="880">
 
 <p>
-<a href="https://sam18069272581.github.io/jump-attack/intro/"><img src="https://img.shields.io/badge/Product_page-English_%7C_中文-D9541E?style=flat-square&labelColor=17130E" alt="Product page"></a>
-<a href="https://sam18069272581.github.io/jump-attack/"><img src="https://img.shields.io/badge/Web_app-Open_now-2340C8?style=flat-square&labelColor=17130E" alt="Web app"></a>
+<a href="https://minglu-prime.github.io/jump-attack/intro/"><img src="https://img.shields.io/badge/Product_page-English_%7C_中文-D9541E?style=flat-square&labelColor=17130E" alt="Product page"></a>
+<a href="https://minglu-prime.github.io/jump-attack/"><img src="https://img.shields.io/badge/Web_app-Open_now-2340C8?style=flat-square&labelColor=17130E" alt="Web app"></a>
 <img src="https://img.shields.io/badge/Expo_SDK-58-2340C8?style=flat-square&labelColor=17130E" alt="Expo SDK 58">
 <img src="https://img.shields.io/badge/React_Native-0.88-2340C8?style=flat-square&labelColor=17130E" alt="React Native 0.88">
 <img src="https://img.shields.io/badge/TypeScript-6.0-2340C8?style=flat-square&labelColor=17130E" alt="TypeScript 6.0">
@@ -61,15 +61,20 @@ A diagnosis only counts when the last two tests agree. Week 4 is a deload with a
 
 ## Getting started
 
-Three ways, **none of them need Xcode or a developer account**:
+Four ways, **none require Xcode or an Apple / Google developer account to use**:
 
 | Way | Best for | How |
 |---|---|---|
-| 🌐 **Web app** | A quick look or a demo | Open **[sam18069272581.github.io/jump-attack](https://sam18069272581.github.io/jump-attack/)** in Safari on iPhone, then Share → Add to Home Screen to run it full screen |
+| 🤖 **Android APK** | Standalone Android use, without Expo Go or a running computer | Open the **[APK download](https://expo.dev/artifacts/eas/9GMlqI86QM1wnT8yYxiGaRc8cn0KllQ6lZ3azELBWUc.apk)** on your phone, allow that browser to install apps, then install; [QR code and detailed guide (Chinese)](docs/android-install.md) |
+| 🌐 **Web app** | A quick look or a demo | Open **[minglu-prime.github.io/jump-attack](https://minglu-prime.github.io/jump-attack/)** in Safari on iPhone, then Share → Add to Home Screen to run it full screen |
 | 📱 **Expo Go cloud build** | Daily use without a computer | Sign in to Expo Go with your Expo account and open `exp://u.expo.dev/589a8a7c-8269-46a9-a6f1-a9fa25be2636?channel-name=main` |
 | 💻 **From your computer** | Changing code, trying a branch | See the collapsed section below |
 
-GitHub Actions updates the web app and the cloud build whenever code is merged into `main`. Each way keeps its own data. Sign in with the same email under Me → Backup and sync to share it between them.
+GitHub Actions updates the web app and Expo Go cloud build whenever code is merged into `main`. The current APK uses the `preview` channel and does not automatically follow `main`. APK version: 1.0.0, about 116 MB. Expo lists build retention until **2026-12-14**; a new download must be provided if the link expires.
+
+**First use**: save your body mass, standing reach and dunk goal under Me → enter a test from Home and type results or import a video → review the dunk diagnosis, choose a training plan and log today's session.
+
+Each entry point keeps separate local data. To bring records from Expo Go or the web app, use the same email under Me → Backup and sync, or export a backup there and restore it in the APK. Restoring replaces current records; video files must be saved separately. See the [migration and update guide (Chinese)](docs/android-install.md).
 
 <details>
 <summary><b>💻 Start from your computer (scan with Expo Go)</b></summary>
@@ -152,7 +157,7 @@ Layering, testing and the Git workflow (Conventional Commits, feature branches, 
 
 ## Docs
 
-- [Product page](https://sam18069272581.github.io/jump-attack/intro/): English and Chinese, source in [site/](site/)
+- [Product page](https://minglu-prime.github.io/jump-attack/intro/): English and Chinese, source in [site/](site/)
 - [System design](docs/system-design.md) (Chinese): the loop, data model, open-source choices
 - [UI design](https://claude.ai/artifact/TdA5bEMuYhctBQhrrQeKv9): sources in [design/](design/)
 - [Privacy](docs/privacy.md) (Chinese)
