@@ -20,7 +20,8 @@ let mockParams: Record<string, string> = {};
 jest.mock('expo-sqlite', () => ({ useSQLiteContext: () => mockDb }));
 const mockAthlete = { current: { id: 1, name: '我自己' } }; // stable, like the real provider's state
 jest.mock('@/state/athlete', () => ({ useAthlete: () => mockAthlete }));
-jest.mock('expo-haptics', () => ({ selectionAsync: jest.fn() }));
+jest.mock('expo-haptics', () => ({ selectionAsync: jest.fn(), notificationAsync: jest.fn(), impactAsync: jest.fn(), NotificationFeedbackType: { Success: 'success' }, ImpactFeedbackStyle: { Heavy: 'heavy' } }));
+jest.mock('expo-keep-awake', () => ({ useKeepAwake: jest.fn() }));
 jest.mock('react-native-safe-area-context', () => jest.requireActual('react-native-safe-area-context/jest/mock').default);
 jest.mock('expo-router', () => {
   const React = jest.requireActual('react');
@@ -53,14 +54,30 @@ function pressable(root: ReactTestInstance, label: string): ReactTestInstance {
   return root.find((n) => typeof n.props.onPress === 'function' && n.findAllByType(Text).some((t) => [t.props.children].flat().includes(label)));
 }
 
+const mounted: ReactTestRenderer[] = [];
+
 async function render(el: React.ReactElement): Promise<ReactTestRenderer> {
   let r!: ReactTestRenderer;
   await act(async () => {
     r = create(el);
   });
   await act(async () => {}); // let focus-effect loads settle
+  mounted.push(r);
   return r;
 }
+
+afterEach(() => {
+  while (mounted.length) {
+    const r = mounted.pop()!;
+    act(() => {
+      try {
+        r.unmount();
+      } catch {
+        // Already left the screen.
+      }
+    });
+  }
+});
 
 async function cmjOn(daysAgo: number, value: number) {
   const id = `cmj-${daysAgo}`;

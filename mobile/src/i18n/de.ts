@@ -935,6 +935,17 @@ export const de: Record<string, string> = {
   '训练时长（分钟）': 'Trainingsdauer (Minuten)',
   '分钟': 'Min.',
   '这节负荷 {load}（RPE × 分钟）': 'Belastung der Einheit {load} (RPE × Minuten)',
+  '复制': 'Duplizieren',
+  '复制 {name} 第 {setNo} 组': '{name}, Satz {setNo} duplizieren',
+  '删除 {name} 第 {setNo} 组': '{name}, Satz {setNo} löschen',
+  '已删除第 {setNo} 组': 'Satz {setNo} gelöscht',
+  '撤销删除': 'Löschen rückgängig machen',
+  '换成{name}': 'Wechseln zu {name}',
+  '休息 {clock}': 'Pause {clock}',
+  '跳过休息': 'Pause überspringen',
+  '休息结束': 'Pause vorbei',
+  '休息': 'Pause',
+  '开始{name}的休息': 'Pause für {name} starten',
 
   // domain/floor.ts
   '史密斯机深蹲': 'Kniebeuge an der Smith-Maschine',

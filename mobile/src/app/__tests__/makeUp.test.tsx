@@ -19,7 +19,8 @@ let mockParams: Record<string, string> = {};
 jest.mock('expo-sqlite', () => ({ useSQLiteContext: () => mockDb }));
 const mockAthlete = { current: { id: 1, name: '我自己' } };
 jest.mock('@/state/athlete', () => ({ useAthlete: () => mockAthlete }));
-jest.mock('expo-haptics', () => ({ selectionAsync: jest.fn() }));
+jest.mock('expo-haptics', () => ({ selectionAsync: jest.fn(), notificationAsync: jest.fn(), impactAsync: jest.fn(), NotificationFeedbackType: { Success: 'success' }, ImpactFeedbackStyle: { Heavy: 'heavy' } }));
+jest.mock('expo-keep-awake', () => ({ useKeepAwake: jest.fn() }));
 jest.mock('react-native-safe-area-context', () => jest.requireActual('react-native-safe-area-context/jest/mock').default);
 jest.mock('expo-router', () => {
   const React = jest.requireActual('react');
