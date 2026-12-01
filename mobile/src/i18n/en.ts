@@ -947,6 +947,26 @@ export const en: Record<string, string> = {
   '训练时长（分钟）': 'Session length (minutes)',
   '分钟': 'min',
   '这节负荷 {load}（RPE × 分钟）': 'Session load {load} (RPE × minutes)',
+  '复制': 'Duplicate',
+  '复制 {name} 第 {setNo} 组': 'Duplicate {name} set {setNo}',
+  '删除 {name} 第 {setNo} 组': 'Delete {name} set {setNo}',
+  '已删除第 {setNo} 组': 'Deleted set {setNo}',
+  '撤销删除': 'Undo delete',
+  '换成{name}': 'Switch to {name}',
+  '休息 {clock}': 'Rest {clock}',
+  '跳过休息': 'Skip rest',
+  '休息结束': 'Rest over',
+  '休息': 'Rest',
+  '开始{name}的休息': 'Start rest for {name}',
+
+  // domain/floor.ts
+  '史密斯机深蹲': 'Smith machine squat',
+  '没有深蹲架，用史密斯机，下到大腿平行': 'No squat rack: Smith machine, down to parallel',
+  '{change}，{why}': '{change}, {why}',
+  '今天状态{STATE_LABEL}，负荷下调': 'Today {STATE_LABEL}: load eased',
+
+  // db/training.ts
+  '这个备选今天已经在练': 'That alternate is already in today’s session',
 
   // components/AutoMarker.tsx
   '画面在晃，没法自动识别。下次把手机放在地上或三脚架上；这次请手动标。': 'The picture shakes, so it can’t be detected automatically. Next time put the phone on the ground or a tripod; mark this one by hand.',

@@ -57,6 +57,8 @@ describe('migrate on the web, where every handle to the file shares one connecti
   it('lets two overlapping starts upgrade a new database once, without ending each other’s transactions', async () => {
     const connection = openMemoryDb();
     expect(await startTwice(connection)).toEqual(['fulfilled', 'fulfilled']);
+    // v14 is athlete.is_demo (shipped on main); v15 adds workout.swaps.
+    expect(LATEST_VERSION).toBe(15);
     expect(await version(connection)).toBe(LATEST_VERSION);
     expect(await listAthletes(connection)).toHaveLength(1);
   });
@@ -72,6 +74,7 @@ describe('migrate on the web, where every handle to the file shares one connecti
       ALTER TABLE athlete DROP COLUMN is_demo;
       ALTER TABLE workout DROP COLUMN session_rpe;
       ALTER TABLE workout DROP COLUMN duration_min;
+      ALTER TABLE workout DROP COLUMN swaps;
       ALTER TABLE set_log DROP COLUMN trial_id;
       PRAGMA user_version = 7;
     `);
