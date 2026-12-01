@@ -14,7 +14,8 @@ type AthleteContextValue = {
 const AthleteContext = createContext<AthleteContextValue | null>(null);
 
 /** The athlete picked last on this phone, so a shared phone opens on whoever used it last, not on the first athlete. */
-const CURRENT_KEY = 'current-athlete';
+export const CURRENT_ATHLETE_KEY = 'current-athlete';
+const CURRENT_KEY = CURRENT_ATHLETE_KEY;
 
 async function lastPicked(): Promise<number | null> {
   try {

@@ -11,6 +11,7 @@ import { nextLayout, PressScale, Rise, Turn } from '@/components/motion';
 import { ScoreScale } from '@/components/ScoreScale';
 import { ReachHero } from '@/components/ReachHero';
 import { AdjustmentNote } from '@/components/training';
+import { useDemoActions, useTabTopEdges } from '@/components/DemoBanner';
 import { Button, Card, LoadFailed, Loading } from '@/components/ui';
 import { loadDiagnosis } from '@/db/dunk';
 import { listDunkAttempts } from '@/db/dunkAttempts';
@@ -33,6 +34,8 @@ type Goal = { diagnosis: DunkDiagnosis; state: DayState; attempts: AttemptSummar
 export default function Home() {
   const db = useSQLiteContext();
   const { current } = useAthlete();
+  const topEdges = useTabTopEdges();
+  const demo = useDemoActions();
   const [goal, setGoal] = useState<Goal | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -89,12 +92,19 @@ export default function Home() {
   }
 
   return (
-    <SafeAreaView style={styles.screen} edges={['top']}>
+    <SafeAreaView style={styles.screen} edges={topEdges}>
       <ScrollView contentContainerStyle={styles.content}>
         {error ? <LoadFailed title={tr('首页没加载出来')} error={error} onRetry={load} /> : !goal && <Loading />}
         {goal && (
           <View style={styles.goal}>
             <ReachHero diagnosis={goal.diagnosis} standingReach={current?.standing_reach_cm ?? null} name={current?.name ?? ''} onSwitchAthlete={() => router.push('/me')} />
+            {goal.diagnosis.touch.value == null && current?.is_demo !== 1 && (
+              <Card style={{ gap: 12 }}>
+                <Text style={text.heading}>{tr('还没有摸高记录')}</Text>
+                <Text style={text.muted}>{tr('可以先体验示例运动员：助跑摸高 318 cm，离扣篮线还差 2 cm，诊断和 4 周计划都已填好。')}</Text>
+                <Button label={tr('体验示例数据')} accessibilityLabel={tr('体验示例数据')} onPress={demo.enter} busy={demo.busy} />
+              </Card>
+            )}
             <Rise index={1}>
               <DunkSummary diagnosis={goal.diagnosis} />
             </Rise>

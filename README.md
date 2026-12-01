@@ -64,7 +64,7 @@ flowchart LR
 | 方式 | 适合 | 怎么开 |
 |---|---|---|
 | 🤖 **安卓 APK** | 安卓手机独立使用，无需 Expo Go 或常开电脑 | 手机打开 **[APK 下载链接](https://expo.dev/artifacts/eas/9GMlqI86QM1wnT8yYxiGaRc8cn0KllQ6lZ3azELBWUc.apk)**，下载后允许该浏览器安装应用，再安装；[扫码与详细步骤](docs/android-install.md) |
-| 🌐 **网页版** | 马上看一眼、给别人演示 | iPhone Safari 打开 **[minglu-prime.github.io/jump-attack](https://minglu-prime.github.io/jump-attack/)**，「分享 → 添加到主屏幕」后全屏使用 |
+| 🌐 **网页版** | 马上看一眼、给别人演示 | iPhone Safari 打开 **[minglu-prime.github.io/jump-attack](https://minglu-prime.github.io/jump-attack/)**，「分享 → 添加到主屏幕」后全屏使用。地址加 `?demo=1` 直接看示例运动员（助跑摸高 318 cm），不改自己的数据、不同步到云端 |
 | 📱 **Expo Go 云端版** | 自己天天用，不开电脑 | Expo Go 登录自己的 Expo 账号，打开 `exp://u.expo.dev/589a8a7c-8269-46a9-a6f1-a9fa25be2636?channel-name=main` |
 | 💻 **电脑启动** | 改代码、看最新分支 | 见下面的折叠块 |
 
