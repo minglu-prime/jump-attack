@@ -148,6 +148,10 @@ const MIGRATIONS: string[] = [
   -- Links a workout set to a tracked VBT trial so its bar-path video can be replayed or exported from the workout log.
   ALTER TABLE set_log ADD COLUMN trial_id INTEGER REFERENCES trial(id) ON DELETE SET NULL;
   `,
+  `
+  -- Sample athletes are local-only. Export, backup hash and cloud sync leave is_demo = 1 rows out.
+  ALTER TABLE athlete ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 /**

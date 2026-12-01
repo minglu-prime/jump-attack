@@ -150,9 +150,21 @@ export function backupHash(b: Backup): string {
 const DEFAULT_ATHLETE = '我自己';
 const ATHLETE_KEYS = new Set(['id', 'name', 'created_at']);
 
-/** Whether the data is what a fresh install starts with: one untouched default athlete and nothing recorded. */
+/** A profile column still at its fresh-install value. `is_demo` defaults to 0, which is not "filled in". */
+function profileUntouched(a: BackupRow): boolean {
+  return (
+    a.name === DEFAULT_ATHLETE &&
+    Object.entries(a).every(([k, v]) => ATHLETE_KEYS.has(k) || v === null || (k === 'is_demo' && v === 0))
+  );
+}
+
+/**
+ * Whether the data is what a fresh install starts with: one untouched default athlete and nothing recorded.
+ * Sample athletes (`is_demo` 1) are not the owner's data. Callers that need their rows ignored too, backup hash
+ * and cloud sync included, use the backup from `exportBackup`, which leaves those rows out.
+ */
 export function isPristine(b: Backup): boolean {
-  const athletes = b.tables.athlete ?? [];
-  const untouched = athletes.length <= 1 && athletes.every((a) => a.name === DEFAULT_ATHLETE && Object.entries(a).every(([k, v]) => ATHLETE_KEYS.has(k) || v === null));
+  const athletes = (b.tables.athlete ?? []).filter((a) => a.is_demo !== 1);
+  const untouched = athletes.length <= 1 && athletes.every(profileUntouched);
   return untouched && Object.entries(b.tables).every(([t, rows]) => t === 'athlete' || rows.length === 0);
 }

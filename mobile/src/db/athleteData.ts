@@ -65,13 +65,14 @@ export type AthleteImport = { ok: true; athleteId: number } | { ok: false; probl
 /**
  * Adds the athlete in the file next to the people on this phone, all or nothing. With `replace`, that athlete's records
  * give way to the file's (see findSameAthlete) and the athlete keeps their id. A phone that holds nothing yet (a new
- * install) loses its empty default athlete. Rows get new ids after this phone's, so nothing here is overwritten; table
- * and column names come from this database's schema, never from the file. Expects a file checked by parseAthleteFile.
+ * install) loses its empty default athlete, unless `keepExisting` is set: demo mode uses that so leaving the sample
+ * athlete still has the real profile to return to. Rows get new ids after this phone's, so nothing here is overwritten;
+ * table and column names come from this database's schema, never from the file. Expects a file checked by parseAthleteFile.
  */
-export async function importAthlete(db: SQLiteDatabase, file: AthleteFile, opts: { replace?: number } = {}): Promise<AthleteImport> {
+export async function importAthlete(db: SQLiteDatabase, file: AthleteFile, opts: { replace?: number; keepExisting?: boolean } = {}): Promise<AthleteImport> {
   let athleteId = 0;
   try {
-    const pristine = isPristine(await exportBackup(db));
+    const pristine = opts.keepExisting ? false : isPristine(await exportBackup(db));
     await db.withTransactionAsync(async () => {
       await db.execAsync('PRAGMA defer_foreign_keys = ON');
       if (opts.replace != null) await db.runAsync('DELETE FROM athlete WHERE id = ?', opts.replace);

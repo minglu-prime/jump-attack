@@ -113,6 +113,14 @@ describe('isPristine', () => {
     expect(isPristine(backup())).toBe(false);
   });
 
+  it('still counts a fresh install once the demo flag exists, and ignores a sample athlete', () => {
+    const b = fresh();
+    b.tables.athlete = [{ ...b.tables.athlete[0], is_demo: 0 }];
+    expect(isPristine(b)).toBe(true);
+    b.tables.athlete = [...b.tables.athlete, { id: 2, name: '示例运动员', is_demo: 1, body_mass_kg: 80 }];
+    expect(isPristine(b)).toBe(true);
+  });
+
   it('is false once the profile was filled in or renamed', () => {
     const b = fresh();
     b.tables.athlete = [{ ...b.tables.athlete[0], body_mass_kg: 78 }];
