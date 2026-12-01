@@ -16,6 +16,7 @@ var en = {
   'hero.title': 'Train your vertical for <em>the dunk</em>.',
   'hero.lede': 'See how many centimetres you are from the dunk line, whether strength or reactivity is holding you back, and what to train today. The plan changes after every test.',
   'hero.app': 'Open web app →',
+  'hero.demo': 'Try sample athlete',
   'hero.ways': 'Three ways to open',
   'hero.note': 'Open source · Data stays on your phone first · No analytics or tracking',
 
@@ -106,6 +107,7 @@ var en = {
   'o.1.body': 'Open it in Safari on iPhone, then Share → Add to Home Screen to run it full screen.',
   'o.1.req': 'In-app browsers like WeChat and QQ can’t open it. Use Safari.',
   'o.1.more': 'Open web app →',
+  'o.1.demo': 'Try the sample athlete →',
   'o.2.label': 'II · Expo Go cloud build',
   'o.2.title': 'Daily use, no computer',
   'o.2.body': 'Install Expo Go from the App Store, sign in to an Expo account with access, and open this address.',

@@ -2,6 +2,9 @@
 export const en: Record<string, string> = {
   // app/(tabs)/_layout.tsx
   '首页': 'Home',
+  '示例数据，不会同步到云端': 'Sample data, never synced to the cloud',
+  '退出示例': 'Exit demo',
+  '没能打开示例数据': 'Couldn’t open the sample data',
   '训练': 'Train',
   '历史': 'History',
   '我的': 'Me',
@@ -51,6 +54,9 @@ export const en: Record<string, string> = {
   '{rimCm} cm {BALL_NAME}：最近 {total} 次扣进 {made} 次': '{rimCm} cm, {BALL_NAME}: {made} of the last {total} dunked',
   '去篮下试扣，每试一次点一下': 'Go try a dunk and tap once per attempt',
   '即将上线': 'Coming soon',
+  '还没有摸高记录': 'No touch height yet',
+  '可以先体验示例运动员：助跑摸高 318 cm，离扣篮线还差 2 cm，诊断和 4 周计划都已填好。': 'You can start with the sample athlete: a 318 cm approach touch, 2 cm short of the dunk line, with the diagnosis and a 4-week plan already filled in.',
+  '体验示例数据': 'Try sample athlete',
 
   // app/(tabs)/me.tsx
   '数据备份与同步': 'Backup and sync',
@@ -70,6 +76,12 @@ export const en: Record<string, string> = {
   '导出 {name} 的数据': 'Export {name}’s data',
   '导入运动员': 'Import athlete',
   '一台手机可以记好几个人，测之前先点选是谁。导出的文件只含这个人的数据，可以发给本人导入到他自己的手机；云端同步备份的是这台手机上的所有人。': 'One phone can keep several people: tap who it is before testing. An exported file holds only that person’s data and can be sent to them to import on their own phone; cloud sync backs up everyone on this phone.',
+  '示例运动员只留在这台设备上，不会进备份，也不会同步到云端。': 'The sample athlete stays on this device only. It is left out of backups and is never synced to the cloud.',
+  '示例': 'Sample',
+  '清除示例数据': 'Remove sample data',
+  '清除示例运动员？': 'Remove the sample athlete?',
+  '示例运动员和里面的测试、训练会从这台设备删掉。你自己的记录不动。': 'The sample athlete, and the tests and sessions that came with them, are deleted from this device. Your own records stay.',
+  '清除': 'Remove',
   '档案': 'Profile',
   '名字': 'Name',
   '体重（kg）': 'Body mass (kg)',
@@ -1207,6 +1219,7 @@ export const en: Record<string, string> = {
 
   // domain/athletes.ts
   '我自己': 'Me',
+  '示例运动员': 'Sample athlete',
   '你好，我自己': 'Hi',
   '你好，{name}': 'Hi, {name}',
 

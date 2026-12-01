@@ -149,6 +149,10 @@ const MIGRATIONS: string[] = [
   ALTER TABLE set_log ADD COLUMN trial_id INTEGER REFERENCES trial(id) ON DELETE SET NULL;
   `,
   `
+  -- Sample athletes are local-only. Export, backup hash and cloud sync leave is_demo = 1 rows out.
+  ALTER TABLE athlete ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0;
+  `,
+  `
   -- Planned exercise code to the alternate logged today (JSON object). Empty until a floor swap.
   ALTER TABLE workout ADD COLUMN swaps TEXT NOT NULL DEFAULT '{}';
   `,

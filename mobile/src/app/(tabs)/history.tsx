@@ -7,6 +7,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { LimiterTiles } from '@/components/dunk';
 import { Icon } from '@/components/Icon';
 import { TouchChart } from '@/components/TouchChart';
+import { useTabTopEdges } from '@/components/DemoBanner';
 import { Empty, LoadFailed, Loading } from '@/components/ui';
 import { loadDiagnosis } from '@/db/dunk';
 import { listMetricResults, sessionCounts, sessionTimings, type SessionResult } from '@/db/repo';
@@ -27,6 +28,7 @@ const SPRINT_ORDER = ['sprint_10', 'sprint_30'];
 export default function History() {
   const db = useSQLiteContext();
   const { current } = useAthlete();
+  const topEdges = useTabTopEdges();
   const [rows, setRows] = useState<Row[]>([]);
   const [diagnosis, setDiagnosis] = useState<DunkDiagnosis | null>(null);
   const [offset, setOffset] = useState<number | null>(null);
@@ -81,7 +83,7 @@ export default function History() {
     SPRINT_ORDER.map((c) => rows.find((r) => r.def.code === c)).find((r) => r != null) ?? rows.find((r) => r.def.category === 'speed') ?? null;
 
   return (
-    <SafeAreaView style={styles.screen} edges={['top']}>
+    <SafeAreaView style={styles.screen} edges={topEdges}>
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={text.title}>{tr('历史')}</Text>
 
