@@ -10,10 +10,12 @@ import { Button, Card, Chip, Empty } from '@/components/ui';
 import { deleteTrial, newSessionId } from '@/db/repo';
 import { addTested1rm, addVbtSet, latestEstimate, listTested1rm, listVbtSets, type Tested1rm, type VbtSet } from '@/db/vbt';
 import { manualProblem, parseNumber } from '@/domain/entry';
+import { parseVbtVision } from '@/domain/geminiVision';
 import { getCategory, getMetric, SQUAT_1RM } from '@/domain/metrics';
 import { toISODate } from '@/domain/dates';
 import { loadAt, ONE_RM_PROBLEMS, parseRepVelocities, roundLoad, setVelocityLoss, STOP_LOSS, ZONES, zoneOf } from '@/domain/vbt';
 import { decimal, tr } from '@/i18n';
+import { pickAndReadScreenshot } from '@/media/visionImport';
 import { useAthlete } from '@/state/athlete';
 import { colors, fonts, text } from '@/theme';
 
@@ -31,7 +33,9 @@ export default function VbtSession() {
   const [kg, setKg] = useState('');
   const [reps, setReps] = useState('3');
   const [v, setV] = useState('');
-  const [fromVbtgo, setFromVbtgo] = useState(false);
+  const [sourceKind, setSourceKind] = useState<'manual' | 'vbtgo' | 'screenshot'>('manual');
+  const [shotNote, setShotNote] = useState<string | null>(null);
+  const [readingShot, setReadingShot] = useState(false);
   const [tested, setTested] = useState<Tested1rm | null>(null);
   const [testedKg, setTestedKg] = useState('');
   const [saving, setSaving] = useState(false);
@@ -74,11 +78,13 @@ export default function VbtSession() {
         load: load!,
         v: velocity,
         reps: repsN != null ? Math.round(repsN) : null,
-        source: fromVbtgo ? 'vbtgo' : 'manual',
+        source: sourceKind,
         ...(repV && repV.length > 1 ? { repV } : {}),
       });
       Haptics.selectionAsync();
       setV('');
+      setShotNote(null);
+      if (sourceKind === 'screenshot') setSourceKind('manual');
       await reload();
     } catch (e) {
       Alert.alert(tr('保存失败'), String(e));
@@ -90,6 +96,30 @@ export default function VbtSession() {
   function measureVideo() {
     if (!loadOk) return Alert.alert(tr('先填这一组的重量'));
     router.push({ pathname: '/vbt/track', params: { lift, session, load: String(load) } });
+  }
+
+  async function readScreenshot() {
+    setReadingShot(true);
+    try {
+      const out = await pickAndReadScreenshot('vbt');
+      if (out.status === 'canceled') return;
+      if (out.status === 'error') {
+        Alert.alert(tr('识读失败'), out.problem);
+        return;
+      }
+      const parsed = parseVbtVision(lift, out.data);
+      if (!parsed.ok) {
+        Alert.alert(tr('识读失败'), parsed.problem);
+        return;
+      }
+      if (parsed.set.load != null) setKg(String(parsed.set.load));
+      if (parsed.set.reps != null) setReps(String(parsed.set.reps));
+      if (parsed.set.velocityText) setV(parsed.set.velocityText);
+      setSourceKind('screenshot');
+      setShotNote([tr('已从截图识读，核对后点「记一组」。'), ...parsed.problems].join('\n'));
+    } finally {
+      setReadingShot(false);
+    }
   }
 
   async function saveTested() {
@@ -143,24 +173,46 @@ export default function VbtSession() {
         <Card style={{ gap: 12 }}>
           <Text style={text.section}>{tr('第 {length} 组', { length: sets.length + 1 })}</Text>
           <View style={styles.fields}>
-            <Field label={tr('重量')} unit="kg" value={kg} onChange={setKg} />
-            <Field label={tr('次数')} unit={tr('次')} value={repV && repV.length > 1 ? String(repV.length) : reps} onChange={setReps} integer />
+            <Field
+              label={tr('重量')}
+              unit="kg"
+              value={kg}
+              onChange={(t) => {
+                setKg(t);
+                if (sourceKind === 'screenshot') setSourceKind('manual');
+              }}
+            />
+            <Field
+              label={tr('次数')}
+              unit={tr('次')}
+              value={repV && repV.length > 1 ? String(repV.length) : reps}
+              onChange={(t) => {
+                setReps(t);
+                if (sourceKind === 'screenshot') setSourceKind('manual');
+              }}
+              integer
+            />
           </View>
           <View style={styles.sourceRow}>
             <Text style={text.caption}>{tr('速度来自')}</Text>
-            <Chip label={tr('手填')} selected={!fromVbtgo} onPress={() => setFromVbtgo(false)} color={COLOR} />
-            <Chip label={tr('照抄 VBTgo')} selected={fromVbtgo} onPress={() => setFromVbtgo(true)} color={COLOR} />
+            <Chip label={tr('手填')} selected={sourceKind === 'manual'} onPress={() => setSourceKind('manual')} color={COLOR} />
+            <Chip label={tr('照抄 VBTgo')} selected={sourceKind === 'vbtgo'} onPress={() => setSourceKind('vbtgo')} color={COLOR} />
+            <Chip label={tr('从截图识读')} selected={sourceKind === 'screenshot'} onPress={readScreenshot} color={COLOR} />
           </View>
           <Field
-            label={fromVbtgo ? tr('每次的 Mean V（空格隔开）') : tr('平均速度（多次用空格隔开）')}
+            label={sourceKind === 'vbtgo' ? tr('每次的 Mean V（空格隔开）') : tr('平均速度（多次用空格隔开）')}
             unit="m/s"
             value={v}
-            onChange={setV}
+            onChange={(t) => {
+              setV(t);
+              if (sourceKind === 'screenshot') setSourceKind('manual');
+            }}
             wide
           />
+          {shotNote ? <Text style={styles.shotNote}>{shotNote}</Text> : null}
           {vProblem ? <Text style={styles.problem}>{vProblem}</Text> : null}
           {repV && repV.length > 1 && !vProblem ? <Text style={text.caption}>{tr('{length} 次，按最快一次 {velocity} m/s 记这一组', { length: repV.length, velocity: decimal(velocity!, 2) })}</Text> : null}
-          <Button label={tr('记一组')} onPress={logManual} disabled={!loadOk || velocity == null || vProblem != null} busy={saving} />
+          <Button label={tr('记一组')} onPress={logManual} disabled={!loadOk || velocity == null || vProblem != null || readingShot} busy={saving || readingShot} />
           <Button label={tr('录像自动测速')} variant="secondary" onPress={measureVideo} />
           <Text style={text.caption}>{tr('录像测速：侧面拍一整组，圈出 45 cm 杠铃片，自动跟踪算出每一次的平均速度，不用逐帧标。')}</Text>
         </Card>
@@ -248,8 +300,9 @@ const styles = StyleSheet.create({
   input: { flex: 1, height: 44, borderRadius: 12, backgroundColor: colors.surfaceRaised, color: colors.text, fontFamily: fonts.numeric, fontSize: 20, textAlign: 'center' },
   unit: { color: colors.textMuted, fontSize: 11 },
   problem: { color: colors.warn, fontSize: 13 },
+  shotNote: { color: colors.good, fontSize: 13 },
   videoRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 10 },
-  sourceRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  sourceRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   oneRm: { color: COLOR, fontFamily: fonts.numericBold, fontSize: 36 },
   zoneRow: { flexDirection: 'row', justifyContent: 'space-between' },
   zoneLoad: { color: colors.textSoft, fontFamily: fonts.numeric, fontSize: 17 },

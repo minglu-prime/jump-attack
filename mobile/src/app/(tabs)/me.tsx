@@ -77,6 +77,12 @@ export default function Me() {
             <Icon name="chevronRight" size={18} color={colors.textMuted} />
           </Pressable>
 
+          <Pressable accessibilityRole="button" onPress={() => router.push('/gemini')} style={styles.athlete}>
+            <Icon name="gallery" size={18} color={colors.textMuted} />
+            <Text style={styles.athleteName}>{tr('AI 截图识读')}</Text>
+            <Icon name="chevronRight" size={18} color={colors.textMuted} />
+          </Pressable>
+
           {/* Copies of clips in the app's folder: only the native app ever made them. */}
           {Platform.OS !== 'web' && <OldVideos />}
 

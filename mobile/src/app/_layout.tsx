@@ -118,6 +118,7 @@ function RootStack() {
         <Stack.Screen name="workout/[date]" options={{ title: '' }} />
         <Stack.Screen name="exercise/[code]" options={{ title: '' }} />
         <Stack.Screen name="backup" options={{ title: tr('数据备份与同步') }} />
+        <Stack.Screen name="gemini" options={{ title: tr('AI 截图识读') }} />
       </Stack>
       <KeyboardDoneBar />
     </>

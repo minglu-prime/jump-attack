@@ -37,8 +37,8 @@ export async function listRecoveryDays(db: SQLiteDatabase, athleteId: number): P
   return [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
 }
 
-/** Where a value came from: typed in, or pasted from Apple Health. */
-export type RecoverySource = 'manual' | 'health';
+/** Where a value came from: typed in, pasted from Apple Health, or read from a screenshot via Gemini. */
+export type RecoverySource = 'manual' | 'health' | 'screenshot';
 
 /** Saves one day, replacing what was there; a null value clears that metric for the day. Values default to typed in. */
 export async function saveRecoveryDay(
