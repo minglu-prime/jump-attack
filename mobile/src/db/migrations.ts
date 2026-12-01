@@ -148,6 +148,10 @@ const MIGRATIONS: string[] = [
   -- Links a workout set to a tracked VBT trial so its bar-path video can be replayed or exported from the workout log.
   ALTER TABLE set_log ADD COLUMN trial_id INTEGER REFERENCES trial(id) ON DELETE SET NULL;
   `,
+  `
+  -- Planned exercise code to the alternate logged today (JSON object). Empty until a floor swap.
+  ALTER TABLE workout ADD COLUMN swaps TEXT NOT NULL DEFAULT '{}';
+  `,
 ];
 
 /**

@@ -936,6 +936,15 @@ export const de: Record<string, string> = {
   '分钟': 'Min.',
   '这节负荷 {load}（RPE × 分钟）': 'Belastung der Einheit {load} (RPE × Minuten)',
 
+  // domain/floor.ts
+  '史密斯机深蹲': 'Kniebeuge an der Smith-Maschine',
+  '没有深蹲架，用史密斯机，下到大腿平行': 'Kein Kniebeugenständer: an der Smith-Maschine bis zur Parallele',
+  '{change}，{why}': '{change}, {why}',
+  '今天状态{STATE_LABEL}，负荷下调': 'Heute {STATE_LABEL}: Last runter',
+
+  // db/training.ts
+  '这个备选今天已经在练': 'Diese Alternative ist heute schon drin',
+
   // components/AutoMarker.tsx
   '画面在晃，没法自动识别。下次把手机放在地上或三脚架上；这次请手动标。': 'Das Bild wackelt, deshalb ist keine automatische Erkennung möglich. Nächstes Mal das Handy auf den Boden oder ein Stativ stellen; diesen bitte von Hand markieren.',
   '没在这段视频里认出起跳和落地，请手动标。': 'In diesem Video wurden Absprung und Landung nicht erkannt; bitte von Hand markieren.',
