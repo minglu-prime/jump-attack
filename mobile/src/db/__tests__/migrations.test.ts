@@ -71,6 +71,7 @@ describe('migrate on the web, where every handle to the file shares one connecti
       ALTER TABLE athlete DROP COLUMN goal_date;
       ALTER TABLE workout DROP COLUMN session_rpe;
       ALTER TABLE workout DROP COLUMN duration_min;
+      ALTER TABLE set_log DROP COLUMN trial_id;
       PRAGMA user_version = 7;
     `);
     await connection.runAsync("UPDATE athlete SET name = 'Sam', standing_reach_cm = 248 WHERE id = 1");

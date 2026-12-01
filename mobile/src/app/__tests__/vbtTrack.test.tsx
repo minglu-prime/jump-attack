@@ -5,6 +5,7 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { migrate } from '@/db/migrations';
 import { listTrials } from '@/db/repo';
 import { openMemoryDb } from '@/db/testing/memoryDb';
+import { listSets, startPlan, startWorkout } from '@/db/training';
 import { listVbtSets } from '@/db/vbt';
 
 import TrackSet from '../vbt/track';
@@ -59,6 +60,31 @@ jest.mock('react-native-webview', () => {
   return { WebView };
 });
 
+const mockStorage = new Map<string, string>();
+jest.mock('expo-sqlite/kv-store', () => ({
+  __esModule: true,
+  default: {
+    getItem: async (k: string) => mockStorage.get(k) ?? null,
+    setItem: async (k: string, v: string) => void mockStorage.set(k, v),
+    removeItem: async (k: string) => void mockStorage.delete(k),
+  },
+}));
+const mockSaveGallery = jest.fn(async () => ({ ok: true as const }));
+jest.mock('@/media/gallery', () => ({
+  saveVideoToGallery: (...args: unknown[]) => mockSaveGallery(...(args as [])),
+}));
+const mockExportVideo = jest.fn(async () => ({ ok: true as const }));
+jest.mock('@/components/VbtReplayPlayer', () => {
+  const React = jest.requireActual('react');
+  const { View } = jest.requireActual('react-native');
+  const VbtReplayPlayer = React.forwardRef((_props: Record<string, any>, ref: unknown) => {
+    React.useImperativeHandle(ref, () => ({ exportVideo: mockExportVideo, cancelExport: jest.fn() }));
+    return <View testID="vbt-replay-player" />;
+  });
+  VbtReplayPlayer.displayName = 'VbtReplayPlayer';
+  return { VbtReplayPlayer };
+});
+
 beforeAll(async () => {
   await migrate(mockDb);
 });
@@ -67,6 +93,12 @@ beforeEach(() => {
   mockParams = SET;
   mockClip.fps = 60;
   mockWeb.inject.mockClear();
+  mockRouter.back.mockClear();
+  mockRouter.push.mockClear();
+  mockRouter.replace.mockClear();
+  mockStorage.clear();
+  mockExportVideo.mockClear();
+  mockSaveGallery.mockClear();
 });
 
 function texts(root: ReactTestInstance): string {
@@ -259,5 +291,65 @@ it('tracks a set filmed in the app straight away, at the camera’s frame rate w
   expect(texts(r.root)).not.toContain('用慢动作拍的选拍摄帧率');
   await press(r.root, '开始分析');
   expect(mockWeb.inject).toHaveBeenCalledWith('window.startTrack(30); true;');
+  await act(async () => r.unmount());
+});
+
+it('auto-detects the plate, lets plate diameter be changed on the fly, saves track data and auto-exports when toggled on', async () => {
+  mockParams = { ...SET, session: 'set-auto-1' };
+  let r!: ReactTestRenderer;
+  await act(async () => {
+    r = create(<TrackSet />);
+  });
+  await press(r.root, '从相册导入视频');
+  await send({ type: 'ready', duration: 9, width: 720, height: 1280 });
+  await send({ type: 'detecting' });
+  expect(texts(r.root)).toContain('正在自动识别杠铃片');
+  await send({ type: 'detected', found: true, circle: { x: 360, y: 800, r: 100, rx: 100, ry: 100, tilt: 0 } });
+  await send({ type: 'done', samples: squatClip([0.8]), diameter: 200, lost: false });
+
+  // Default 45 cm reads ~0.69 m/s; switching to 35 cm scales velocity down by 35/45 (~0.53 m/s) immediately.
+  expect(texts(r.root)).toMatch(/保存这一组 · 0\.6[89] m\/s/);
+  await press(r.root, '35 cm');
+  expect(texts(r.root)).toMatch(/保存这一组 · 0\.5[234] m\/s/);
+
+  // Turn on auto-export before saving.
+  await press(r.root, '保存时自动导出视频到相册');
+  const saveLabel = texts(r.root).match(/保存这一组 · 0\.\d\d m\/s/)![0];
+  await press(r.root, saveLabel);
+
+  expect(mockExportVideo).toHaveBeenCalledWith('gallery');
+  const [trial] = await listTrials(mockDb, 'set-auto-1');
+  expect(trial.detail).toMatchObject({ plate_cm: 35, track: expect.objectContaining({ cm: 35, d: 200 }) });
+  expect(mockRouter.back).toHaveBeenCalled();
+  await act(async () => r.unmount());
+});
+
+it('writes the measured speed and linked trial_id back into set_log when launched from a workout', async () => {
+  const planId = await startPlan(mockDb, 1, { templateCode: 'jump-4-1', startDate: '2026-12-01', weekdays: [1, 3, 5] });
+  const workout = await startWorkout(mockDb, { planId, date: '2026-12-01', sessionCode: 'A', readiness: 'ready', cmjDrop: null, adjustments: [] });
+  mockParams = {
+    lift: 'vbt_squat',
+    session: `workout-${workout.id}-vbt_squat`,
+    load: '100',
+    workoutId: String(workout.id),
+    exerciseCode: 'back_squat',
+    setNo: '1',
+    targetReps: '3',
+    targetRpe: '8',
+  };
+  let r!: ReactTestRenderer;
+  await act(async () => {
+    r = create(<TrackSet />);
+  });
+  await press(r.root, '从相册导入视频');
+  await send({ type: 'ready', duration: 9, width: 720, height: 1280 });
+  await send({ type: 'done', samples: squatClip([0.75, 0.85]), diameter: 200, lost: false });
+  const saveLabel = texts(r.root).match(/保存这一组 · 0\.\d\d m\/s/)![0];
+  await press(r.root, saveLabel);
+
+  const [logged] = await listSets(mockDb, workout.id);
+  expect(logged).toMatchObject({ exercise_code: 'back_squat', set_no: 1, load_kg: 100, reps: 2, rpe: 8 });
+  expect(logged.mean_velocity).toBeCloseTo(0.73, 1);
+  expect(logged.trial_id).toBeGreaterThan(0);
   await act(async () => r.unmount());
 });

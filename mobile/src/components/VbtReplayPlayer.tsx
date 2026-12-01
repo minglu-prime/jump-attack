@@ -1,0 +1,301 @@
+import { File, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+
+import { PulseProgress } from '@/components/PulseProgress';
+import { Button, Chip } from '@/components/ui';
+import type { BarOverlay } from '@/domain/barPath';
+import type { MetricDef } from '@/domain/metrics';
+import { tr } from '@/i18n';
+import { stageForGrabbing, unstage } from '@/media/frameGrabber';
+import { saveVideoToGallery } from '@/media/gallery';
+import { vbtReplayConfig } from '@/media/vbtReplayConfig';
+import { vbtReplayHtml } from '@/media/vbtReplayHtml';
+import { colors, radius } from '@/theme';
+
+type Web = WebView<Record<never, never>>;
+
+type Msg =
+  | { type: 'ready' }
+  | { type: 'progress'; done: number; total: number }
+  | { type: 'file'; mime: string; part: number; parts: number; data: string }
+  | { type: 'cancelled' }
+  | { type: 'unsupported' }
+  | { type: 'error'; message: string };
+
+export type ExportOutcome = { ok: true } | { ok: false; problem: string };
+
+export type VbtReplayHandle = {
+  exportVideo: (target: 'gallery' | 'share') => Promise<ExportOutcome>;
+  cancelExport: () => void;
+};
+
+type Props = {
+  uri: string;
+  def: MetricDef;
+  loadKg: number;
+  fileFps: number;
+  date: string;
+  overlay: BarOverlay;
+  height?: number;
+  showExportButtons?: boolean;
+  style?: StyleProp<ViewStyle>;
+};
+
+/**
+ * Interactive 2D bar-trajectory and velocity video player + exporter (Metric-VBT style).
+ * Plays at 1x real speed by default (with 0.5x toggle) and exports either silently to the system photo library
+ * (for auto-export on save or one-tap gallery save) or via the native share sheet.
+ */
+export const VbtReplayPlayer = forwardRef<VbtReplayHandle, Props>(function VbtReplayPlayer(
+  { uri, def, loadKg, fileFps, date, overlay, height = 380, showExportButtons = true, style },
+  ref,
+) {
+  const web = useRef<Web>(null);
+  const file = useRef<File | null>(null);
+  const pendingExport = useRef<{ target: 'gallery' | 'share'; resolve: (r: ExportOutcome) => void } | null>(null);
+  const [stage, setStage] = useState<{ page: string; dir: string } | null>(null);
+  const [speed, setSpeed] = useState<1 | 0.5>(1);
+  const [state, setState] = useState<
+    | { name: 'loading' | 'ready' | 'saving' }
+    | { name: 'exporting'; done: number; total: number }
+    | { name: 'saved'; text: string }
+    | { name: 'problem'; text: string; retry?: boolean }
+  >({ name: 'loading' });
+
+  const config = useMemo(
+    () =>
+      vbtReplayConfig({
+        def,
+        loadKg,
+        video: '',
+        fileFps,
+        date,
+        overlay,
+        colors: { accent: colors.accent, rim: colors.rim, good: colors.good, warn: colors.warn, bg: colors.bg },
+      }),
+    [def, loadKg, fileFps, date, overlay],
+  );
+
+  useEffect(() => {
+    let gone = false;
+    let dir: string | null = null;
+    setState({ name: 'loading' });
+    setStage(null);
+    stageForGrabbing(uri, (video) => vbtReplayHtml({ ...config, video }))
+      .then((s) => {
+        if (gone) return unstage(s.dir);
+        dir = s.dir;
+        setStage(s);
+      })
+      .catch((e) => {
+        console.error('stageForGrabbing failed for VBT replay:', e);
+        if (!gone) setState({ name: 'problem', text: tr('视频文件不存在或打不开') });
+      });
+    return () => {
+      gone = true;
+      if (dir) unstage(dir);
+    };
+  }, [uri, config]);
+
+  const call = (js: string) => web.current?.injectJavaScript(`${js}; true;`);
+
+  function dropFile() {
+    try {
+      file.current?.delete();
+    } catch {
+      // File may already be cleaned up.
+    }
+    file.current = null;
+  }
+
+  function settlePending(out: ExportOutcome) {
+    const p = pendingExport.current;
+    pendingExport.current = null;
+    p?.resolve(out);
+  }
+
+  function startExport(target: 'gallery' | 'share'): Promise<ExportOutcome> {
+    if (state.name === 'loading') {
+      return Promise.resolve({ ok: false, problem: tr('视频还在加载，稍等再导出') });
+    }
+    if (pendingExport.current) {
+      return Promise.resolve({ ok: false, problem: tr('正在导出中…') });
+    }
+    setState({ name: 'exporting', done: 0, total: 1 });
+    return new Promise<ExportOutcome>((resolve) => {
+      pendingExport.current = { target, resolve };
+      call(`window.vbtReplay.exportVideo(${speed})`);
+    });
+  }
+
+  function cancelExport() {
+    call('window.vbtReplay.cancel()');
+    dropFile();
+    settlePending({ ok: false, problem: tr('已取消导出') });
+    setState({ name: 'ready' });
+  }
+
+  useImperativeHandle(ref, () => ({
+    exportVideo: startExport,
+    cancelExport,
+  }));
+
+  function died() {
+    const exporting = state.name === 'exporting' || pendingExport.current != null;
+    dropFile();
+    const msg = tr('导出中断：手机把回放页面关掉了，页面重新加载后可以再导出一次。');
+    settlePending({ ok: false, problem: msg });
+    setState(exporting ? { name: 'problem', text: msg, retry: true } : { name: 'loading' });
+    web.current?.reload();
+  }
+
+  async function onMessage(e: WebViewMessageEvent) {
+    let m: Msg;
+    try {
+      m = JSON.parse(e.nativeEvent.data);
+    } catch {
+      return;
+    }
+    if (m.type === 'ready') {
+      setState({ name: 'ready' });
+      return call(`window.vbtReplay.play(${speed})`);
+    }
+    if (m.type === 'progress') return setState({ name: 'exporting', done: m.done, total: m.total });
+    if (m.type === 'cancelled') {
+      settlePending({ ok: false, problem: tr('已取消导出') });
+      return setState({ name: 'ready' });
+    }
+    if (m.type === 'unsupported') {
+      const msg = tr('这台手机的系统录不了这个画面。可以点「再放一次」，用系统录屏录下来。');
+      settlePending({ ok: false, problem: msg });
+      return setState({ name: 'problem', text: msg });
+    }
+    if (m.type === 'error') {
+      const msg = tr('出错了：{message}', { message: m.message });
+      settlePending({ ok: false, problem: msg });
+      return setState({ name: 'problem', text: msg, retry: true });
+    }
+
+    const mp4 = m.mime.includes('mp4');
+    try {
+      if (m.part === 0) {
+        file.current = new File(Paths.cache, `jump-attack-vbt-${def.code}-${Date.now()}.${mp4 ? 'mp4' : 'webm'}`);
+        file.current.create({ overwrite: true });
+      }
+      if (!file.current) return;
+      file.current.write(m.data, m.part === 0 ? { encoding: 'base64' } : { encoding: 'base64', append: true });
+    } catch (err) {
+      dropFile();
+      const msg = tr('导出失败：{p}', { p: err instanceof Error ? err.message : String(err) });
+      settlePending({ ok: false, problem: msg });
+      return setState({ name: 'problem', text: msg, retry: true });
+    }
+    if (m.part < m.parts - 1) return;
+
+    const target = pendingExport.current?.target ?? 'gallery';
+    setState({ name: 'saving' });
+    try {
+      if (target === 'gallery') {
+        const saved = await saveVideoToGallery(file.current.uri);
+        if (!saved.ok) {
+          settlePending(saved);
+          setState({ name: 'problem', text: saved.problem, retry: true });
+          return;
+        }
+        settlePending({ ok: true });
+        setState({ name: 'saved', text: tr('已保存到系统相册') });
+      } else {
+        await Sharing.shareAsync(file.current.uri, {
+          mimeType: mp4 ? 'video/mp4' : 'video/webm',
+          UTI: mp4 ? 'public.mpeg-4' : 'org.webmproject.webm',
+          dialogTitle: tr('保存或分享视频'),
+        });
+        settlePending({ ok: true });
+        setState({ name: 'ready' });
+      }
+    } catch (err) {
+      const msg = tr('分享失败：{p}', { p: err instanceof Error ? err.message : String(err) });
+      settlePending({ ok: false, problem: msg });
+      setState({ name: 'problem', text: msg, retry: true });
+    } finally {
+      dropFile();
+    }
+  }
+
+  function pickSpeed(next: 1 | 0.5) {
+    setSpeed(next);
+    if (state.name === 'ready' || state.name === 'saved') call(`window.vbtReplay.play(${next})`);
+  }
+
+  const exporting = state.name === 'exporting' || state.name === 'saving';
+  const canExport = state.name === 'ready' || state.name === 'saved' || (state.name === 'problem' && state.retry === true);
+
+  return (
+    <View style={[styles.wrap, style]}>
+      <View style={[styles.stage, { height }]}>
+        {stage ? (
+          <WebView<Record<never, never>>
+            ref={web}
+            source={{ uri: stage.page }}
+            originWhitelist={['*']}
+            allowingReadAccessToURL={stage.dir}
+            allowFileAccess
+            allowFileAccessFromFileURLs
+            allowUniversalAccessFromFileURLs
+            allowsInlineMediaPlayback
+            mediaPlaybackRequiresUserAction={false}
+            scrollEnabled={false}
+            bounces={false}
+            onMessage={onMessage}
+            onError={() => setState({ name: 'problem', text: tr('视频打不开') })}
+            onContentProcessDidTerminate={died}
+            onRenderProcessGone={died}
+            style={{ backgroundColor: '#000' }}
+          />
+        ) : (
+          <View style={styles.placeholder}>
+            <Text style={styles.placeholderText}>{state.name === 'problem' ? state.text : tr('正在准备轨迹回放…')}</Text>
+          </View>
+        )}
+      </View>
+
+      <View style={styles.controls}>
+        <View style={styles.speedRow}>
+          <Chip label={tr('1x 原速')} selected={speed === 1} onPress={() => pickSpeed(1)} />
+          <Chip label={tr('0.5x 慢放')} selected={speed === 0.5} onPress={() => pickSpeed(0.5)} />
+          <View style={{ flex: 1 }} />
+          <Button label={tr('再放一次')} variant="secondary" onPress={() => call(`window.vbtReplay.play(${speed})`)} disabled={state.name === 'loading' || exporting} style={styles.smallBtn} />
+        </View>
+
+        {state.name === 'exporting' && <PulseProgress progress={state.done / Math.max(1, state.total)} label={tr('正在导出轨迹视频…')} />}
+        {state.name === 'saving' && <Text style={styles.info}>{tr('正在写入相册…')}</Text>}
+        {state.name === 'saved' && <Text style={styles.ok}>{state.text}</Text>}
+        {state.name === 'problem' && <Text style={styles.problem}>{state.text}</Text>}
+
+        {showExportButtons && (
+          <View style={styles.exportRow}>
+            <Button label={tr('存到相册')} variant="secondary" onPress={() => void startExport('gallery')} disabled={!canExport} busy={exporting} style={{ flex: 1 }} />
+            <Button label={tr('分享视频')} variant="ghost" onPress={() => void startExport('share')} disabled={!canExport} style={{ flex: 1 }} />
+          </View>
+        )}
+      </View>
+    </View>
+  );
+});
+
+const styles = StyleSheet.create({
+  wrap: { gap: 8 },
+  stage: { borderRadius: radius.card, overflow: 'hidden', backgroundColor: '#000' },
+  placeholder: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16 },
+  placeholderText: { color: 'rgba(255,255,255,0.75)', fontSize: 13, textAlign: 'center' },
+  controls: { gap: 8 },
+  speedRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  smallBtn: { height: 36, paddingHorizontal: 14 },
+  exportRow: { flexDirection: 'row', gap: 8 },
+  info: { color: colors.textMuted, fontSize: 13, textAlign: 'center' },
+  ok: { color: colors.good, fontSize: 13, textAlign: 'center', fontWeight: '600' },
+  problem: { color: colors.warn, fontSize: 13, lineHeight: 19 },
+});

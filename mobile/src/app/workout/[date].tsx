@@ -252,6 +252,17 @@ export default function WorkoutScreen() {
                 usualKg={warmupKg[LOAD_FROM_VBT[p.code]] ?? null}
                 reading={day.warmup}
                 onLog={(kg, v) => logWarmup(LOAD_FROM_VBT[p.code], kg, v)}
+                onFilm={(kg) =>
+                  router.push({
+                    pathname: '/vbt/track',
+                    params: {
+                      lift: LOAD_FROM_VBT[p.code],
+                      session: `warmup-${workout.id}-${LOAD_FROM_VBT[p.code]}`,
+                      load: String(kg),
+                      warmup: '1',
+                    },
+                  })
+                }
               />
             )}
             {Array.from({ length: p.sets }, (_, i) => {
@@ -270,6 +281,25 @@ export default function WorkoutScreen() {
                   tracksVelocity={LOAD_FROM_VBT[p.code] != null}
                   locked={done}
                   onToggle={(e) => toggle(p, n, e)}
+                  onFilm={
+                    LOAD_FROM_VBT[p.code]
+                      ? (kg) =>
+                          router.push({
+                            pathname: '/vbt/track',
+                            params: {
+                              lift: LOAD_FROM_VBT[p.code],
+                              session: `workout-${workout.id}-${LOAD_FROM_VBT[p.code]}`,
+                              load: String(kg),
+                              workoutId: String(workout.id),
+                              exerciseCode: p.code,
+                              setNo: String(n),
+                              targetReps: String(p.reps),
+                              ...(p.rpe != null ? { targetRpe: String(p.rpe) } : {}),
+                            },
+                          })
+                      : undefined
+                  }
+                  onReplay={entry?.trial_id != null ? () => router.push({ pathname: '/vbt/replay', params: { trialId: String(entry.trial_id) } }) : undefined}
                 />
               );
             })}
@@ -302,7 +332,17 @@ function SuggestionLine({ p, s }: { p: Prescription; s: LoadSuggestion }) {
 }
 
 /** A warm-up set at the usual load; its bar speed against the last 30 days is one of the day's signals. */
-function WarmupRow({ usualKg, reading, onLog }: { usualKg: number | null; reading: DayReading['warmup']; onLog: (kg: number, v: number) => void }) {
+function WarmupRow({
+  usualKg,
+  reading,
+  onLog,
+  onFilm,
+}: {
+  usualKg: number | null;
+  reading: DayReading['warmup'];
+  onLog: (kg: number, v: number) => void;
+  onFilm: (kg: number) => void;
+}) {
   const [kg, setKg] = useState('');
   const [v, setV] = useState('');
   const load = parseNumber(kg) ?? usualKg;
@@ -313,6 +353,11 @@ function WarmupRow({ usualKg, reading, onLog }: { usualKg: number | null; readin
     if (!ok) return Alert.alert(tr('请检查数字'), tr('填热身重量和最快一次的平均速度（m/s）'));
     onLog(load!, velocity!);
     setV('');
+  }
+
+  function film() {
+    if (load == null || !(load > 0)) return Alert.alert(tr('先填热身重量'));
+    onFilm(load);
   }
 
   return (
@@ -326,6 +371,9 @@ function WarmupRow({ usualKg, reading, onLog }: { usualKg: number | null; readin
         <Text style={styles.setNo}>{tr('热')}</Text>
         <Field value={kg} onChange={setKg} placeholder={usualKg != null ? String(usualKg) : '—'} unit="kg" label={tr('热身重量')} editable decimal />
         <Field value={v} onChange={setV} placeholder="0.00" unit="m/s" label={tr('热身速度')} editable decimal />
+        <Pressable accessibilityRole="button" accessibilityLabel={tr('录像测热身速度')} onPress={film} style={styles.iconBtn}>
+          <Icon name="camera" size={18} color={colors.accent} />
+        </Pressable>
         <View style={{ flex: 1 }} />
         <Button label={tr('记录')} variant="secondary" onPress={save} />
       </View>
@@ -342,6 +390,8 @@ function SetRow({
   tracksVelocity,
   locked,
   onToggle,
+  onFilm,
+  onReplay,
 }: {
   p: Prescription;
   setNo: number;
@@ -352,6 +402,8 @@ function SetRow({
   tracksVelocity: boolean;
   locked: boolean;
   onToggle: (e: LoggedSet | null) => void;
+  onFilm?: (kg: number) => void;
+  onReplay?: () => void;
 }) {
   const loaded = isLoaded(p);
   const [reps, setReps] = useState(entry ? String(entry.reps) : '');
@@ -387,6 +439,13 @@ function SetRow({
     onToggle({ exercise_code: p.code, set_no: setNo, reps: Math.round(r), load_kg: load, rpe: rpeLogged, mean_velocity: velocity });
   }
 
+  function film() {
+    if (!onFilm) return;
+    const load = num(kg) ?? suggestedKg;
+    if (load == null || load < 0) return Alert.alert(tr('先填这一组的重量'));
+    onFilm(load);
+  }
+
   return (
     <View style={[styles.setRow, checked && styles.setRowDone, below && styles.setRowBelow]}>
       <Text style={styles.setNo}>{setNo}</Text>
@@ -397,6 +456,16 @@ function SetRow({
         {p.rpe != null && <Field value={rpe} onChange={setRpe} placeholder={formatRpe(p.rpe)} unit="RPE" editable={!checked && !locked} decimal />}
         {tracksVelocity && <Field value={v} onChange={setV} placeholder={minV != null ? decimal(minV, 2) : '—'} unit="m/s" editable={!checked && !locked} decimal />}
       </View>
+      {tracksVelocity && !checked && !locked && onFilm && (
+        <Pressable accessibilityRole="button" accessibilityLabel={tr('录像测 {name} 第 {setNo} 组速度', { name: p.name, setNo })} onPress={film} style={styles.iconBtn}>
+          <Icon name="camera" size={18} color={colors.accent} />
+        </Pressable>
+      )}
+      {onReplay && (
+        <Pressable accessibilityRole="button" accessibilityLabel={tr('查看 {name} 第 {setNo} 组轨迹视频', { name: p.name, setNo })} onPress={onReplay} style={styles.iconBtn}>
+          <Icon name="play" size={18} color={colors.accent} />
+        </Pressable>
+      )}
       <Pressable
         accessibilityRole="checkbox"
         accessibilityState={{ checked, disabled: locked }}
@@ -536,6 +605,7 @@ const styles = StyleSheet.create({
   unit: { color: colors.textMuted, fontSize: 11 },
   check: { width: 40, height: 40, borderRadius: 12, borderWidth: 1.5, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
   checkDone: { backgroundColor: colors.accent, borderColor: colors.accent },
+  iconBtn: { width: 34, height: 34, borderRadius: 10, backgroundColor: colors.surfaceRaised, alignItems: 'center', justifyContent: 'center' },
   stats: { flexDirection: 'row', gap: 8 },
   statValue: { color: colors.text, fontFamily: fonts.numericBold, fontSize: 26 },
   footer: { paddingHorizontal: 16, paddingTop: 8 },

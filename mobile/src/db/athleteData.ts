@@ -6,7 +6,7 @@ import { tr } from '@/i18n';
 
 import type { Athlete } from './repo';
 
-type Link = { table: string; from: string; to: string };
+type Link = { table: string; from: string; to: string; required: boolean };
 type Table = { name: string; links: Link[]; key: string | null; integerKey: boolean };
 
 /** Every table with the tables it points at and its primary key, read from this database's own schema. */
@@ -14,8 +14,13 @@ async function schema(db: SQLiteDatabase): Promise<Table[]> {
   const names = await db.getAllAsync<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
   return Promise.all(
     names.map(async ({ name }) => {
-      const links = await db.getAllAsync<Link>(`SELECT "table", "from", "to" FROM pragma_foreign_key_list('${name}')`);
-      const keys = (await db.getAllAsync<{ name: string; type: string; pk: number }>(`PRAGMA table_info("${name}")`)).filter((c) => c.pk > 0);
+      const columns = await db.getAllAsync<{ name: string; type: string; pk: number; notnull: number }>(`PRAGMA table_info("${name}")`);
+      const requiredCols = new Set(columns.filter((c) => c.notnull > 0).map((c) => c.name));
+      const links = (await db.getAllAsync<Omit<Link, 'required'>>(`SELECT "table", "from", "to" FROM pragma_foreign_key_list('${name}')`)).map((l) => ({
+        ...l,
+        required: requiredCols.has(l.from),
+      }));
+      const keys = columns.filter((c) => c.pk > 0);
       const key = keys.length === 1 ? keys[0] : null;
       return { name, links, key: key?.name ?? null, integerKey: key?.type.toUpperCase() === 'INTEGER' };
     }),
@@ -33,7 +38,8 @@ export async function exportAthlete(db: SQLiteDatabase, athleteId: number): Prom
   for (let found = true; found; ) {
     found = false;
     for (const t of pending.filter((t) => !tables[t.name])) {
-      const link = t.links.find((l) => tables[l.table]);
+      // Follow a NOT NULL owning link (e.g. set_log.workout_id), not a nullable optional reference (set_log.trial_id).
+      const link = t.links.find((l) => l.required && tables[l.table]) ?? (t.links.some((l) => l.required) ? undefined : t.links.find((l) => tables[l.table]));
       if (!link) continue;
       const parents = tables[link.table].map((r) => r[link.to ?? 'id']);
       const rows = parents.length ? await db.getAllAsync<BackupRow>(`SELECT * FROM "${t.name}" WHERE "${link.from}" IN (${parents.map(() => '?').join(', ')}) ORDER BY rowid`, parents) : [];

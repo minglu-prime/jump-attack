@@ -390,6 +390,8 @@ export type LoggedSet = {
   rpe: number | null;
   /** Mean velocity of the set's fastest rep (m/s); absent when not measured. */
   mean_velocity?: number | null;
+  /** Linked VBT trial id when the set was filmed and tracked from video. */
+  trial_id?: number | null;
 };
 
 export type WorkoutSummary = { setsDone: number; setsPlanned: number; jumps: number; volumeKg: number };

@@ -147,18 +147,19 @@ export async function setSessionLoad(db: SQLiteDatabase, workoutId: number, v: {
 }
 
 export async function listSets(db: SQLiteDatabase, workoutId: number): Promise<LoggedSet[]> {
-  return db.getAllAsync<LoggedSet>(
-    'SELECT exercise_code, set_no, reps, load_kg, rpe, mean_velocity FROM set_log WHERE workout_id = ? ORDER BY exercise_code, set_no',
+  const rows = await db.getAllAsync<LoggedSet & { trial_id: number | null }>(
+    'SELECT exercise_code, set_no, reps, load_kg, rpe, mean_velocity, trial_id FROM set_log WHERE workout_id = ? ORDER BY exercise_code, set_no',
     workoutId,
   );
+  return rows.map(({ trial_id, ...rest }) => (trial_id != null ? { ...rest, trial_id } : rest));
 }
 
 /** Records a set, replacing what was logged for the same set before. */
 export async function logSet(db: SQLiteDatabase, workoutId: number, s: LoggedSet): Promise<void> {
   await db.runAsync(
-    `INSERT INTO set_log (workout_id, exercise_code, set_no, reps, load_kg, rpe, mean_velocity) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO set_log (workout_id, exercise_code, set_no, reps, load_kg, rpe, mean_velocity, trial_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (workout_id, exercise_code, set_no) DO UPDATE SET
-       reps = excluded.reps, load_kg = excluded.load_kg, rpe = excluded.rpe, mean_velocity = excluded.mean_velocity`,
+       reps = excluded.reps, load_kg = excluded.load_kg, rpe = excluded.rpe, mean_velocity = excluded.mean_velocity, trial_id = COALESCE(excluded.trial_id, set_log.trial_id)`,
     workoutId,
     s.exercise_code,
     s.set_no,
@@ -166,6 +167,7 @@ export async function logSet(db: SQLiteDatabase, workoutId: number, s: LoggedSet
     s.load_kg,
     s.rpe,
     s.mean_velocity ?? null,
+    s.trial_id ?? null,
   );
 }
 

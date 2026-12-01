@@ -128,6 +128,24 @@ describe('importAthlete', () => {
     expect(trial).toEqual({ value: 3.1, athlete_id: r.athleteId });
   });
 
+  it('keeps each VBT-tracked workout set pointing at its own trial on the new phone alongside untracked sets', async () => {
+    const { db, mate, workoutId } = await coachPhone();
+    await ensureSession(db, 'mate-vbt', mate, 'vbt_squat');
+    const trialId = await addTrial(db, { session_id: 'mate-vbt', value: 0.74, load_kg: 100 });
+    await logSet(db, workoutId, { exercise_code: 'back_squat', set_no: 2, reps: 3, load_kg: 100, rpe: null, mean_velocity: 0.74, trial_id: trialId });
+    const { db: other } = await coachPhone();
+    const r = await importAthlete(other, await exportAthlete(db, mate));
+    if (!r.ok) throw new Error(r.problem);
+    const workout = (await listWorkouts(other, (await getActivePlan(other, r.athleteId))!.id))[0];
+    const sets = await listSets(other, workout.id);
+    expect(sets).toHaveLength(2);
+    expect(sets[0].trial_id).toBeUndefined();
+    expect(sets[1].trial_id).toBeDefined();
+    expect(sets[1].trial_id).not.toBe(trialId);
+    const trial = await other.getFirstAsync<{ value: number; athlete_id: number }>('SELECT t.value, s.athlete_id FROM trial t JOIN test_session s ON s.id = t.session_id WHERE t.id = ?', sets[1].trial_id!);
+    expect(trial).toEqual({ value: 0.74, athlete_id: r.athleteId });
+  });
+
   it('recognises an athlete brought back to the phone they came from, and replaces only their records', async () => {
     const { db, mate } = await coachPhone();
     // The teammate trained on their own phone for a week, then brings the newer data back.

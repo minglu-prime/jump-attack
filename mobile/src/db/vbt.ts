@@ -1,5 +1,6 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
+import type { PackedTrack } from '@/domain/barPath';
 import { daysBetween, toISODate, type ISODate } from '@/domain/dates';
 import { SQUAT_1RM } from '@/domain/metrics';
 import { checkedOneRm, MVT, type LvProfile, type OneRmProblem } from '@/domain/vbt';
@@ -7,11 +8,32 @@ import { checkedOneRm, MVT, type LvProfile, type OneRmProblem } from '@/domain/v
 import { addTrial, ensureSession, listSessionResults } from './repo';
 
 /** One logged VBT set: a trial whose value is the mean velocity. */
-export type VbtSet = { id: number; session_id: string; started_at: string; load: number; v: number; reps: number | null; repV: number[] | null };
+export type VbtSet = {
+  id: number;
+  session_id: string;
+  started_at: string;
+  load: number;
+  v: number;
+  reps: number | null;
+  repV: number[] | null;
+  videoUri?: string | null;
+  plateCm?: number | null;
+  track?: PackedTrack | null;
+};
+
+type VbtDetail = { reps?: number; rep_v?: number[]; plate_cm?: number; track?: PackedTrack };
 
 export async function listVbtSets(db: SQLiteDatabase, athleteId: number, code: string): Promise<VbtSet[]> {
-  const rows = await db.getAllAsync<{ id: number; session_id: string; started_at: string; load_kg: number | null; value: number; detail: string | null }>(
-    `SELECT t.id, t.session_id, s.started_at, t.load_kg, t.value, t.detail
+  const rows = await db.getAllAsync<{
+    id: number;
+    session_id: string;
+    started_at: string;
+    load_kg: number | null;
+    value: number;
+    video_uri: string | null;
+    detail: string | null;
+  }>(
+    `SELECT t.id, t.session_id, s.started_at, t.load_kg, t.value, t.video_uri, t.detail
      FROM trial t JOIN test_session s ON s.id = t.session_id
      WHERE s.athlete_id = ? AND s.metric_code = ?
      ORDER BY s.started_at, t.id`,
@@ -19,7 +41,7 @@ export async function listVbtSets(db: SQLiteDatabase, athleteId: number, code: s
     code,
   );
   return rows.map((r) => {
-    const detail = r.detail ? (JSON.parse(r.detail) as { reps?: number; rep_v?: number[] }) : {};
+    const detail: VbtDetail = r.detail ? (JSON.parse(r.detail) as VbtDetail) : {};
     return {
       id: r.id,
       session_id: r.session_id,
@@ -28,8 +50,54 @@ export async function listVbtSets(db: SQLiteDatabase, athleteId: number, code: s
       v: r.value,
       reps: detail.reps ?? null,
       repV: detail.rep_v ?? null,
+      ...(r.video_uri ? { videoUri: r.video_uri } : {}),
+      ...(detail.plate_cm != null ? { plateCm: detail.plate_cm } : {}),
+      ...(detail.track ? { track: detail.track } : {}),
     };
   });
+}
+
+export type VbtTrialRecord = {
+  id: number;
+  sessionId: string;
+  lift: string;
+  startedAt: string;
+  load: number;
+  v: number;
+  videoUri: string | null;
+  plateCm: number | null;
+  track: PackedTrack | null;
+};
+
+export async function getVbtTrial(db: SQLiteDatabase, trialId: number): Promise<VbtTrialRecord | null> {
+  const row = await db.getFirstAsync<{
+    id: number;
+    session_id: string;
+    metric_code: string;
+    started_at: string;
+    load_kg: number | null;
+    value: number;
+    video_uri: string | null;
+    detail: string | null;
+  }>(
+    `SELECT t.id, t.session_id, s.metric_code, s.started_at, t.load_kg, t.value, t.video_uri, t.detail
+     FROM trial t JOIN test_session s ON s.id = t.session_id
+     WHERE t.id = ?`,
+    trialId,
+  );
+  if (!row) return null;
+  const detail: VbtDetail = row.detail ? (JSON.parse(row.detail) as VbtDetail) : {};
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    lift: row.metric_code,
+    startedAt: row.started_at,
+    load: row.load_kg ?? 0,
+    v: row.value,
+    videoUri: row.video_uri,
+    plateCm: detail.plate_cm ?? null,
+    track: detail.track ?? null,
+  };
 }
 
 export async function addVbtSet(
@@ -50,6 +118,8 @@ export async function addVbtSet(
     repMpv?: number[];
     peakV?: number;
     videoUri?: string;
+    plateCm?: number;
+    track?: PackedTrack;
   },
 ): Promise<number> {
   await ensureSession(db, sessionId, athleteId, code);
@@ -65,6 +135,8 @@ export async function addVbtSet(
       ...(set.repV ? { rep_v: set.repV } : {}),
       ...(set.repMpv ? { rep_mpv: set.repMpv } : {}),
       ...(set.peakV != null ? { peak_v: set.peakV } : {}),
+      ...(set.plateCm != null ? { plate_cm: set.plateCm } : {}),
+      ...(set.track ? { track: set.track } : {}),
     },
   });
 }
