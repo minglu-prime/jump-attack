@@ -64,6 +64,7 @@
     "typecheck": "tsc --noEmit",
     "test": "jest",
     "build:web": "node scripts/webBuild.js",
+    "build:apk": "npx eas-cli@latest build --platform android --profile preview",
     "update": "npx eas-cli@latest update --channel main --environment production"
   },
   "private": true,
