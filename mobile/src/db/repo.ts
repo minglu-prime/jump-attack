@@ -18,6 +18,8 @@ export type Athlete = {
   dunk_clearance_cm: number | null;
   /** The dunk goal's date (YYYY-MM-DD), null until set. */
   goal_date?: string | null;
+  /** 1 for the sample athlete, which stays on this device and never enters a backup. */
+  is_demo?: number;
 };
 
 export type Trial = {
@@ -50,11 +52,11 @@ export function newSessionId(): string {
 }
 
 export async function listAthletes(db: SQLiteDatabase): Promise<Athlete[]> {
-  return db.getAllAsync<Athlete>('SELECT id, name, body_mass_kg, standing_reach_cm, leg_length_cm, squat_height_cm, rim_height_cm, dunk_clearance_cm, goal_date FROM athlete ORDER BY id');
+  return db.getAllAsync<Athlete>('SELECT id, name, body_mass_kg, standing_reach_cm, leg_length_cm, squat_height_cm, rim_height_cm, dunk_clearance_cm, goal_date, is_demo FROM athlete ORDER BY id');
 }
 
 export async function getAthlete(db: SQLiteDatabase, id: number): Promise<Athlete | null> {
-  return db.getFirstAsync<Athlete>('SELECT id, name, body_mass_kg, standing_reach_cm, leg_length_cm, squat_height_cm, rim_height_cm, dunk_clearance_cm, goal_date FROM athlete WHERE id = ?', id);
+  return db.getFirstAsync<Athlete>('SELECT id, name, body_mass_kg, standing_reach_cm, leg_length_cm, squat_height_cm, rim_height_cm, dunk_clearance_cm, goal_date, is_demo FROM athlete WHERE id = ?', id);
 }
 
 export async function createAthlete(db: SQLiteDatabase, name: string): Promise<number> {

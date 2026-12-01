@@ -4,6 +4,7 @@ import { SQLiteProvider } from 'expo-sqlite';
 import { StatusBar } from 'expo-status-bar';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 
+import { DemoGate } from '@/components/DemoGate';
 import { ErrorScreen } from '@/components/ErrorScreen';
 import { KeyboardDoneBar } from '@/components/KeyboardDoneBar';
 import { migrate } from '@/db/migrations';
@@ -56,11 +57,15 @@ export default function RootLayout() {
     <ThemeProvider value={theme}>
       <SQLiteProvider databaseName="jump-attack.db" onInit={migrate}>
         {/* SyncProvider remounts everything below after a restore, so every screen reads the new data. */}
-        <SyncProvider><AthleteProvider>
-          <LangProvider>
-            <RootStack />
-          </LangProvider>
-        </AthleteProvider></SyncProvider>
+        <SyncProvider>
+          <DemoGate>
+            <AthleteProvider>
+              <LangProvider>
+                <RootStack />
+              </LangProvider>
+            </AthleteProvider>
+          </DemoGate>
+        </SyncProvider>
       </SQLiteProvider>
     </ThemeProvider>
   );

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { useDemoActions, useTabTopEdges } from '@/components/DemoBanner';
 import { Icon } from '@/components/Icon';
 import { Button } from '@/components/ui';
 import { exportAthlete, findSameAthlete, importAthlete } from '@/db/athleteData';
@@ -26,6 +27,7 @@ import { colors, radius, text } from '@/theme';
 
 export default function Me() {
   const { current, reload } = useAthlete();
+  const topEdges = useTabTopEdges();
   // The profile as it was just saved; the form says so until it is edited or replaced (an import, another athlete).
   const [savedAs, setSavedAs] = useState<string | null>(null);
   const shown = current ? JSON.stringify(current) : null;
@@ -47,7 +49,7 @@ export default function Me() {
   };
 
   return (
-    <SafeAreaView style={styles.screen} edges={['top']}>
+    <SafeAreaView style={styles.screen} edges={topEdges}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           <Text style={text.title}>{tr('我的')}</Text>
@@ -120,6 +122,15 @@ function LanguagePicker() {
 function Athletes({ leaveProfile }: { leaveProfile: (go: () => void) => void }) {
   const db = useSQLiteContext();
   const { athletes, current, select, reload } = useAthlete();
+  const demo = useDemoActions();
+  const hasDemo = athletes.some((a) => a.is_demo === 1);
+
+  function confirmClear() {
+    Alert.alert(tr('清除示例运动员？'), tr('示例运动员和里面的测试、训练会从这台设备删掉。你自己的记录不动。'), [
+      { text: tr('取消'), style: 'cancel' },
+      { text: tr('清除'), style: 'destructive', onPress: () => void demo.exit(true) },
+    ]);
+  }
   const [name, setName] = useState('');
   const [busy, setBusy] = useState<'export' | 'import' | null>(null);
 
@@ -195,6 +206,7 @@ function Athletes({ leaveProfile }: { leaveProfile: (go: () => void) => void }) 
           <Pressable key={a.id} accessibilityRole="radio" accessibilityState={{ selected }} onPress={() => !selected && leaveProfile(() => select(a.id))} style={[styles.athlete, selected && styles.athleteSelected]}>
             <Icon name="user" size={18} color={selected ? colors.accent : colors.textMuted} />
             <Text style={[styles.athleteName, selected && { color: colors.accent }]}>{athleteName(a.name)}</Text>
+            {a.is_demo === 1 && <Text style={styles.badge}>{tr('示例')}</Text>}
             {selected && <Icon name="check" size={18} color={colors.accent} />}
           </Pressable>
         );
@@ -223,7 +235,10 @@ function Athletes({ leaveProfile }: { leaveProfile: (go: () => void) => void }) 
         {current && <Button label={tr('导出 {name} 的数据', { name: athleteName(current.name) })} variant="ghost" onPress={exportFile} busy={busy === 'export'} style={{ flex: 1 }} />}
         <Button label={tr('导入运动员')} variant="ghost" onPress={() => leaveProfile(importFile)} busy={busy === 'import'} style={{ flex: 1 }} />
       </View>
+      {current?.is_demo !== 1 && <Button label={tr('体验示例数据')} accessibilityLabel={tr('体验示例数据')} onPress={demo.enter} busy={demo.busy} />}
+      {hasDemo && <Button label={tr('清除示例数据')} accessibilityLabel={tr('清除示例数据')} variant="ghost" onPress={confirmClear} />}
       <Text style={styles.footnote}>{tr('一台手机可以记好几个人，测之前先点选是谁。导出的文件只含这个人的数据，可以发给本人导入到他自己的手机；云端同步备份的是这台手机上的所有人。')}</Text>
+      <Text style={styles.footnote}>{tr('示例运动员只留在这台设备上，不会进备份，也不会同步到云端。')}</Text>
     </View>
   );
 }
@@ -362,6 +377,7 @@ const styles = StyleSheet.create({
   athlete: { height: 56, borderRadius: radius.row, backgroundColor: colors.surface, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderColor: 'transparent' },
   athleteSelected: { borderColor: colors.accent },
   athleteName: { flex: 1, color: colors.text, fontSize: 15 },
+  badge: { color: colors.accent, fontSize: 12, fontWeight: '700', backgroundColor: colors.accentTile, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8, overflow: 'hidden' },
   addRow: { flexDirection: 'row', gap: 10, alignItems: 'center' },
   langRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   lang: { height: 40, borderRadius: radius.row, backgroundColor: colors.surface, paddingHorizontal: 14, justifyContent: 'center', borderWidth: 1, borderColor: 'transparent' },
