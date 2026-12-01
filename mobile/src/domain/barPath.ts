@@ -17,6 +17,15 @@ import { localized, tr } from '@/i18n';
 
 /** Diameter of a standard (IWF/IPF) bumper or competition plate, cm. */
 export const PLATE_CM = 45;
+/** Quick-select plate diameters in cm (standard bumper, smaller 10/15 kg gym plate, light plate). */
+export const PLATE_SIZES_CM = [45, 35, 28] as const;
+/** Plausible barbell plate diameter range, cm. */
+export const PLATE_CM_RANGE: [number, number] = [15, 50];
+
+/** Returns `cm` when finite and within {@link PLATE_CM_RANGE}, otherwise {@link PLATE_CM}. */
+export function validPlateCm(cm: number | null | undefined): number {
+  return cm != null && Number.isFinite(cm) && cm >= PLATE_CM_RANGE[0] && cm <= PLATE_CM_RANGE[1] ? cm : PLATE_CM;
+}
 
 /** One tracked video frame: media time (s), plate centre in video pixels (y grows downwards), match quality 0–1. */
 export type TrackSample = { t: number; x: number; y: number; c: number };
@@ -109,9 +118,9 @@ const MIN_TRACKED_SHARE = 0.8;
 const DRIFT_CM = 12;
 const DRIFT_SHARE = 0.3;
 
-/** Pixels per cm from the plate's diameter in pixels. */
-export function pxPerCm(plateDiameterPx: number): number {
-  return plateDiameterPx / PLATE_CM;
+/** Pixels per cm from the plate's diameter in pixels and its physical diameter in cm. */
+export function pxPerCm(plateDiameterPx: number, plateCm = PLATE_CM): number {
+  return plateDiameterPx / validPlateCm(plateCm);
 }
 
 function median(xs: number[]): number {
@@ -410,10 +419,10 @@ function measureRep(raw: Raw[], frames: number[], path: Point[], low: number, hi
 
 /**
  * Reps in a tracked set. `timeScale` turns media time into real time: 1 for normal video, file fps ÷ capture fps
- * for slow motion played back at a lower rate.
+ * for slow motion played back at a lower rate. `plateCm` is the tracked plate's physical diameter (default 45 cm).
  */
-export function analyseBarPath(samples: TrackSample[], plateDiameterPx: number, timeScale = 1): BarAnalysis {
-  const scale = pxPerCm(plateDiameterPx);
+export function analyseBarPath(samples: TrackSample[], plateDiameterPx: number, timeScale = 1, plateCm = PLATE_CM): BarAnalysis {
+  const scale = pxPerCm(plateDiameterPx, plateCm);
   // Real time, oldest first, one sample per frame.
   const frames = [...samples].sort((p, q) => p.t - q.t).filter((s, i, all) => i === 0 || s.t > all[i - 1].t);
   const unsure = frames.length ? frames.filter((s) => s.c < MIN_CONFIDENCE).length / frames.length : 0;
@@ -532,4 +541,225 @@ export function trackWarnings(a: BarAnalysis): string[] {
   if (a.unsure > 0.15) out.push(tr('有 {unsure}% 的画面没认准杠铃片，结果可能不准：光线暗、杠铃片被挡住或手机晃动都会这样。', { unsure: Math.round(a.unsure * 100) }));
   if (a.rate > 0 && a.rate < 50) out.push(tr('视频只有约 {rate} fps，速度误差会变大。相机设置里把录制视频改成 60 fps 再拍。', { rate: Math.round(a.rate) }));
   return out;
+}
+
+export type OverlayPhase = 'idle' | 'ecc' | 'con';
+
+export type OverlayRep = {
+  /** 1-based sequence number among kept reps. */
+  index: number;
+  /** Media time (s) when descent starts (equals `start` for lifts starting from rest at the bottom). */
+  eccStart: number;
+  /** Media time (s) of concentric start and end. */
+  start: number;
+  end: number;
+  mv: number;
+  mpv: number;
+  pv: number;
+  romCm: number;
+  /** Velocity loss vs the fastest kept rep, 0–1. */
+  loss: number;
+};
+
+export type OverlayPoint = {
+  /** Media time (s). */
+  t: number;
+  /** Smoothed plate centre in video pixels. */
+  x: number;
+  y: number;
+  /** Instantaneous vertical velocity (m/s, positive upward). */
+  v: number;
+  /** Which phase this point belongs to. */
+  phase: OverlayPhase;
+  /** 0-based index into `overlay.reps`, or -1 when between reps. */
+  rep: number;
+};
+
+export type BarOverlay = {
+  trimStart: number;
+  trimEnd: number;
+  diameter: number;
+  plateCm: number;
+  timeScale: number;
+  maxV: number;
+  reps: OverlayRep[];
+  points: OverlayPoint[];
+};
+
+const TRIM_LEAD_S = 0.6;
+const TRIM_TAIL_S = 0.8;
+const MAX_ECC_LOOKBACK_S = 3.5;
+
+function sampleVelocity(path: PathPoint[], tReal: number): number {
+  if (path.length === 0) return 0;
+  if (tReal <= path[0].t) return path[0].v;
+  if (tReal >= path[path.length - 1].t) return path[path.length - 1].v;
+  let lo = 0;
+  let hi = path.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (path[mid].t <= tReal) lo = mid;
+    else hi = mid;
+  }
+  const a = path[lo];
+  const b = path[hi];
+  const f = b.t > a.t ? (tReal - a.t) / (b.t - a.t) : 0;
+  return a.v + f * (b.v - a.v);
+}
+
+/** Finds where the eccentric descent into `rep` started (real seconds), or `rep.start` when there was no descent. */
+function eccentricStart(path: PathPoint[], rep: Rep, floorT: number): number {
+  if (path.length < 3) return rep.start;
+  const minT = Math.max(floorT, rep.start - MAX_ECC_LOOKBACK_S);
+  let endIdx = path.findIndex((p) => p.t >= rep.start);
+  if (endIdx < 0) endIdx = path.length - 1;
+  const bottomH = path[endIdx].h;
+  let hiIdx = endIdx;
+  for (let i = endIdx - 1; i >= 0 && path[i].t >= minT; i--) {
+    if (path[i].h > path[hiIdx].h) hiIdx = i;
+  }
+  if (path[hiIdx].h - bottomH < Math.max(8, 0.4 * rep.romCm)) return rep.start;
+  // Walk forward from the pre-rep high until the bar starts descending clearly.
+  let startIdx = hiIdx;
+  while (startIdx < endIdx && path[startIdx].v > -STILL && path[hiIdx].h - path[startIdx].h < 1.5) startIdx++;
+  return path[Math.max(hiIdx, startIdx - 1)].t;
+}
+
+/**
+ * Builds the 2D bar-path overlay timeline for video replay and export: trims dead air before/after the active set,
+ * splits each kept rep into eccentric and concentric phases, smooths pixel coordinates and attaches vertical speed.
+ */
+export function buildBarOverlay(
+  samples: TrackSample[],
+  diameter: number,
+  analysis: BarAnalysis,
+  included: boolean[],
+  timeScale = 1,
+  plateCm = PLATE_CM,
+): BarOverlay {
+  const ts = timeScale > 0 ? timeScale : 1;
+  const cm = validPlateCm(plateCm);
+  const sorted = [...samples].sort((p, q) => p.t - q.t).filter((s, i, all) => i === 0 || s.t > all[i - 1].t);
+  const good = sorted.filter((s) => s.c >= MIN_CONFIDENCE);
+  const firstT = sorted[0]?.t ?? 0;
+  const lastT = sorted[sorted.length - 1]?.t ?? 0;
+
+  const keptReps = analysis.reps.filter((_, i) => included[i]);
+  const bestMv = keptReps.length ? Math.max(...keptReps.map((r) => r.mv)) : 0;
+
+  const reps: OverlayRep[] = [];
+  let prevEndReal = -Infinity;
+  keptReps.forEach((r, idx) => {
+    const eccReal = eccentricStart(analysis.path, r, prevEndReal);
+    prevEndReal = r.end;
+    reps.push({
+      index: idx + 1,
+      eccStart: eccReal / ts,
+      start: r.start / ts,
+      end: r.end / ts,
+      mv: r.mv,
+      mpv: r.mpv,
+      pv: r.pv,
+      romCm: r.romCm,
+      loss: bestMv > 0 ? velocityLoss(bestMv, r.mv) : 0,
+    });
+  });
+
+  const trimStart = reps.length ? Math.max(firstT, reps[0].eccStart - TRIM_LEAD_S / ts) : firstT;
+  const trimEnd = reps.length ? Math.min(lastT, reps[reps.length - 1].end + TRIM_TAIL_S / ts) : lastT;
+
+  const windowGood = good.filter((s) => s.t >= trimStart - 0.1 / ts && s.t <= trimEnd + 0.1 / ts);
+  let xs = windowGood.map((s) => s.x);
+  let ys = windowGood.map((s) => s.y);
+  if (windowGood.length >= 5 && analysis.rate > 0) {
+    const cutoff = Math.min(CUTOFF_HZ, MAX_CUTOFF_SHARE * analysis.rate);
+    xs = lowPass(xs, analysis.rate, cutoff);
+    ys = lowPass(ys, analysis.rate, cutoff);
+  }
+
+  const points: OverlayPoint[] = windowGood.map((s, i) => {
+    let phase: OverlayPhase = 'idle';
+    let rep = -1;
+    for (let r = 0; r < reps.length; r++) {
+      const k = reps[r];
+      if (s.t >= k.start && s.t <= k.end) {
+        phase = 'con';
+        rep = r;
+        break;
+      }
+      if (s.t >= k.eccStart && s.t < k.start) {
+        phase = 'ecc';
+        rep = r;
+        break;
+      }
+    }
+    return {
+      t: Math.round(s.t * 10000) / 10000,
+      x: Math.round(xs[i] * 10) / 10,
+      y: Math.round(ys[i] * 10) / 10,
+      v: Math.round(sampleVelocity(analysis.path, s.t * ts) * 1000) / 1000,
+      phase,
+      rep,
+    };
+  });
+
+  const maxV = Math.max(0.5, ...reps.map((r) => r.pv), ...points.map((p) => (p.phase === 'con' ? p.v : 0)));
+  return { trimStart, trimEnd, diameter, plateCm: cm, timeScale: ts, maxV, reps, points };
+}
+
+/** Compact JSON form of a tracked set persisted in `trial.detail.track` so saved sets can be replayed and exported later. */
+export type PackedTrack = {
+  /** Plate vertical diameter in video pixels. */
+  d: number;
+  /** Physical plate diameter in cm. */
+  cm: number;
+  /** Media-to-real time scale. */
+  ts: number;
+  /** File frame rate when tracked. */
+  fps: number;
+  /** 1/0 flags matching the kept reps of `analyseBarPath`. */
+  inc: number[];
+  /** Quantised samples: [t * 1e6 (us), x * 100, y * 100, c * 1000]. */
+  s: [number, number, number, number][];
+};
+
+export type UnpackedTrack = {
+  samples: TrackSample[];
+  diameter: number;
+  plateCm: number;
+  timeScale: number;
+  fps: number;
+  included: boolean[];
+};
+
+export function packTrack(o: UnpackedTrack): PackedTrack {
+  return {
+    d: Math.round(o.diameter * 100) / 100,
+    cm: validPlateCm(o.plateCm),
+    ts: o.timeScale > 0 ? o.timeScale : 1,
+    fps: o.fps > 0 ? Math.round(o.fps) : 30,
+    inc: o.included.map((v) => (v ? 1 : 0)),
+    s: o.samples.map((p) => [Math.round(p.t * 1e6), Math.round(p.x * 100), Math.round(p.y * 100), Math.round(Math.max(0, Math.min(1, p.c)) * 1000)]),
+  };
+}
+
+export function unpackTrack(raw: unknown): UnpackedTrack | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Partial<PackedTrack>;
+  if (typeof r.d !== 'number' || !(r.d > 0) || !Array.isArray(r.s) || r.s.length < 2) return null;
+  const samples: TrackSample[] = [];
+  for (const row of r.s) {
+    if (!Array.isArray(row) || row.length < 4) return null;
+    const [tUs, x100, y100, c1000] = row;
+    if (![tUs, x100, y100, c1000].every((n) => typeof n === 'number' && Number.isFinite(n))) return null;
+    samples.push({ t: tUs / 1e6, x: x100 / 100, y: y100 / 100, c: c1000 / 1000 });
+  }
+  return {
+    samples,
+    diameter: r.d,
+    plateCm: validPlateCm(typeof r.cm === 'number' ? r.cm : PLATE_CM),
+    timeScale: typeof r.ts === 'number' && r.ts > 0 ? r.ts : 1,
+    fps: typeof r.fps === 'number' && r.fps > 0 ? r.fps : 30,
+    included: Array.isArray(r.inc) ? r.inc.map((v) => v === 1) : [],
+  };
 }

@@ -159,6 +159,16 @@ export default function VbtSession() {
                     <Text style={styles.setV}>{decimal(s.v, 2)} m/s</Text>
                     <Text style={[text.caption, stop && { color: colors.warn }]}>{stop ? tr('速度损失 {loss}%，建议停组', { loss: Math.round(loss * 100) }) : zoneOf(s.v).name}</Text>
                   </View>
+                  {s.videoUri && s.track && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={tr('查看第 {i} 组轨迹视频', { i: i + 1 })}
+                      onPress={() => router.push({ pathname: '/vbt/replay', params: { trialId: String(s.id) } })}
+                      style={styles.trash}
+                    >
+                      <Icon name="play" size={16} color={COLOR} />
+                    </Pressable>
+                  )}
                   <Pressable accessibilityRole="button" accessibilityLabel={tr('删除第 {i} 组', { i: i + 1 })} onPress={() => remove(s, i + 1)} style={styles.trash}>
                     <Icon name="trash" size={16} color={colors.textMuted} />
                   </Pressable>
@@ -214,7 +224,7 @@ export default function VbtSession() {
           {repV && repV.length > 1 && !vProblem ? <Text style={text.caption}>{tr('{length} 次，按最快一次 {velocity} m/s 记这一组', { length: repV.length, velocity: decimal(velocity!, 2) })}</Text> : null}
           <Button label={tr('记一组')} onPress={logManual} disabled={!loadOk || velocity == null || vProblem != null || readingShot} busy={saving || readingShot} />
           <Button label={tr('录像自动测速')} variant="secondary" onPress={measureVideo} />
-          <Text style={text.caption}>{tr('录像测速：侧面拍一整组，圈出 45 cm 杠铃片，自动跟踪算出每一次的平均速度，不用逐帧标。')}</Text>
+          <Text style={text.caption}>{tr('录像测速：侧面拍一整组，自动识别杠铃片并跟踪每一次的平均速度，可回放与导出带轨迹视频。')}</Text>
         </Card>
 
         {lift === 'vbt_squat' && (

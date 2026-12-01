@@ -16,33 +16,56 @@ function smooth(d: number): number {
   return Math.min(1, Math.max(0, d / 1.5 + 0.5));
 }
 
-/** Grey level of the picture at (X, Y), canvas coordinates, with the plate's centre at p and turned by p.turn. */
-function picture(X: number, Y: number, p: { x: number; y: number; turn: number }): number {
-  const bg = 120 + 25 * Math.sin(X / 37) * Math.cos(Y / 53) + 15 * Math.sin((X + 2 * Y) / 11);
+/** Grey level of a single plate (optional 3 grip holes like commercial gym plates) blended onto `bg`. */
+function drawPlate(
+  X: number,
+  Y: number,
+  p: { x: number; y: number; turn: number; r?: number; gripHoles?: boolean; dark?: boolean },
+  bg: number,
+): number {
+  const rad = p.r ?? R;
   const dx = X - p.x;
   const dy = Y - p.y;
   const r = Math.hypot(dx, dy);
-  if (r > R + 1) return bg;
-  // Back on the plate's face: undo its turn.
+  if (r > rad + 1) return bg;
   const c = Math.cos(-p.turn);
   const s = Math.sin(-p.turn);
-  const u = (dx * c - dy * s) / R;
-  const v = (dx * s + dy * c) / R;
-  const q = r / R;
-  let g = 40 + 12 * Math.sin(u * 23) * Math.sin(v * 19); // rubber with some grain
-  g += 60 * smooth(1.5 - Math.abs(q - 0.93) * R); // the raised lip
-  // The logo: a band along the top-left and a block of lettering low on the right, nowhere near symmetric.
+  const u = (dx * c - dy * s) / rad;
+  const v = (dx * s + dy * c) / rad;
+  const q = r / rad;
+  // Commercial gym plates often have 3 elongated grip cutouts through which the background shows.
+  if (p.gripHoles && q > 0.44 && q < 0.74) {
+    const ang = ((Math.atan2(v, u) % ((2 * Math.PI) / 3)) + (2 * Math.PI) / 3) % ((2 * Math.PI) / 3);
+    if (ang > 0.35 && ang < 1.15) return bg;
+  }
+  const base = p.dark ? 28 : 40;
+  let g = base + 12 * Math.sin(u * 23) * Math.sin(v * 19); // rubber with some grain
+  g += (p.dark ? 35 : 60) * smooth(1.5 - Math.abs(q - 0.93) * rad); // the raised lip
   const a = Math.atan2(v, u);
-  if (a > -2.6 && a < -0.4) g += 170 * smooth(0.07 * R - Math.abs(q - 0.62) * R);
-  if (u > 0.15 && u < 0.6 && v > 0.35 && v < 0.55) g += 150 * smooth(Math.min(u - 0.15, 0.6 - u, v - 0.35, 0.55 - v) * R);
-  g += 120 * smooth((0.24 - q) * R); // steel hub
-  g -= 150 * smooth((0.115 - q) * R); // the sleeve's hole
-  const inPlate = smooth((1 - q) * R);
+  if (a > -2.6 && a < -0.4) g += (p.dark ? 90 : 170) * smooth(0.07 * rad - Math.abs(q - 0.62) * rad);
+  if (u > 0.15 && u < 0.6 && v > 0.35 && v < 0.55) g += (p.dark ? 80 : 150) * smooth(Math.min(u - 0.15, 0.6 - u, v - 0.35, 0.55 - v) * rad);
+  g += 120 * smooth((0.24 - q) * rad); // steel hub
+  g -= 150 * smooth((0.115 - q) * rad); // the sleeve's hole
+  const inPlate = smooth((1 - q) * rad);
   return bg * (1 - inPlate) + g * inPlate;
 }
 
+/** Grey level of the picture at (X, Y), canvas coordinates, with the plate's centre at p and turned by p.turn. */
+function picture(X: number, Y: number, p: { x: number; y: number; turn: number }): number {
+  const bg = 120 + 25 * Math.sin(X / 37) * Math.cos(Y / 53) + 15 * Math.sin((X + 2 * Y) / 11);
+  return drawPlate(X, Y, p, bg);
+}
+
+type RunOpts = {
+  duration: number;
+  frameDt: number;
+  fps: number;
+  auto?: boolean;
+  pixelAt?: (X: number, Y: number, t: number) => number;
+};
+
 /** Runs the page on a video of `duration` s whose frames are `frameDt` apart, the file saying `fps`. */
-async function runTracker(path: Path, opts: { duration: number; frameDt: number; fps: number }): Promise<Msg> {
+async function runTracker(path: Path, opts: RunOpts): Promise<{ done: Msg; msgs: Msg[] }> {
   const html = barTrackerHtml({ video: 'clip.mp4', fps: opts.fps, accent: '#fff', bg: '#000', text: '#fff', muted: '#999' });
   const script = html.match(/<script>([\s\S]*)<\/script>/)![1];
   const msgs: Msg[] = [];
@@ -87,33 +110,53 @@ async function runTracker(path: Path, opts: { duration: number; frameDt: number;
   });
   const noop = () => undefined;
   const viewCtx = new Proxy({}, { get: () => noop, set: () => true });
+  let workW = 300;
+  let workH = 300;
   const workCtx = {
     fillStyle: '',
-    fillRect: noop,
-    image: new Float32Array(0),
-    side: 0,
+    fillRect(x: number, y: number, w: number, h: number) {
+      for (let j = Math.max(0, y); j < Math.min(workH, y + h); j++)
+        for (let i = Math.max(0, x); i < Math.min(workW, x + w); i++) this.image[j * workW + i] = 0;
+    },
+    image: new Float32Array(300 * 300),
     drawImage(_v: unknown, sx: number, sy: number, sw: number, sh: number, dx: number, dy: number, dw: number, dh: number) {
       // Point-sample the frame showing at each destination pixel's centre.
-      const p = path(frameAt(videoT));
-      for (let j = Math.max(0, Math.ceil(dy - 0.5)); j < Math.min(this.side, dy + dh - 0.5); j++)
-        for (let i = Math.max(0, Math.ceil(dx - 0.5)); i < Math.min(this.side, dx + dw - 0.5); i++)
-          this.image[j * this.side + i] = picture(sx + ((i + 0.5 - dx) * sw) / dw, sy + ((j + 0.5 - dy) * sh) / dh, p);
+      const t = frameAt(videoT);
+      const p = path(t);
+      const sample = opts.pixelAt ? (X: number, Y: number) => opts.pixelAt!(X, Y, t) : (X: number, Y: number) => picture(X, Y, p);
+      for (let j = Math.max(0, Math.ceil(dy - 0.5)); j < Math.min(workH, dy + dh - 0.5); j++)
+        for (let i = Math.max(0, Math.ceil(dx - 0.5)); i < Math.min(workW, dx + dw - 0.5); i++)
+          this.image[j * workW + i] = sample(sx + ((i + 0.5 - dx) * sw) / dw, sy + ((j + 0.5 - dy) * sh) / dh);
     },
     getImageData(_x: number, _y: number, w: number, h: number) {
       const data = new Uint8ClampedArray(w * h * 4);
       for (let y = 0; y < h; y++)
         for (let x = 0; x < w; x++) {
           const i = y * w + x;
-          data[4 * i] = data[4 * i + 1] = data[4 * i + 2] = Math.round(this.image[y * this.side + x]);
+          const v = Math.max(0, Math.min(255, Math.round(this.image[y * workW + x])));
+          data[4 * i] = data[4 * i + 1] = data[4 * i + 2] = v;
           data[4 * i + 3] = 255;
         }
       return { data };
     },
   };
-  // The page draws into the top-left side × side square of its work canvas; give it room for the largest it asks for.
-  workCtx.side = 200;
-  workCtx.image = new Float32Array(200 * 200);
-  const work = { getContext: () => workCtx };
+  const work = {
+    get width() {
+      return workW;
+    },
+    set width(v: number) {
+      workW = v;
+      workCtx.image = new Float32Array(workW * workH);
+    },
+    get height() {
+      return workH;
+    },
+    set height(v: number) {
+      workH = v;
+      workCtx.image = new Float32Array(workW * workH);
+    },
+    getContext: () => workCtx,
+  };
   const elements: Record<string, any> = {
     video,
     view: { ...listeners(), getContext: () => viewCtx, getBoundingClientRect: () => ({ left: 0, top: 0 }), width: 0, height: 0 },
@@ -136,16 +179,20 @@ async function runTracker(path: Path, opts: { duration: number; frameDt: number;
   vm.runInNewContext(script, sandbox);
 
   const until = async (type: string) => {
-    for (let i = 0; i < 20000 && !msgs.some((m) => m.type === type || m.type === 'error'); i++) await new Promise((r) => setTimeout(r, 0));
+    for (let i = 0; i < 40000 && !msgs.some((m) => m.type === type || m.type === 'error'); i++) await new Promise((r) => setTimeout(r, 0));
     const m = msgs.find((x) => x.type === type || x.type === 'error');
     if (!m || m.type === 'error') throw new Error(`tracker: ${m ? m.message : 'no ' + type}`);
     return m;
   };
   await until('ready');
-  const p0 = path(0);
-  window.setCircle(p0.x, p0.y, R, false);
-  window.startTrack(opts.fps);
-  return until('done');
+  if (opts.auto) {
+    window.autoDetectAndTrack(opts.fps);
+  } else {
+    const p0 = path(0);
+    window.setCircle(p0.x, p0.y, R, false);
+    window.startTrack(opts.fps);
+  }
+  return { done: await until('done'), msgs };
 }
 
 /** Each sample's position error against the path, px. */
@@ -166,7 +213,7 @@ describe('bar tracker page', () => {
       const depth = t < 0.4 ? 0 : t < 1.4 ? (1 - Math.cos((Math.PI * (t - 0.4)) / 1)) / 2 : t < 2.4 ? (1 + Math.cos((Math.PI * (t - 1.4)) / 1)) / 2 : 0;
       return { x: 200 + 4 * depth, y: 260 + 200 * depth, turn: (20 * Math.PI * depth) / 180 };
     };
-    const done = await runTracker(path, { duration: 2.8, frameDt: 1 / 30, fps: 30 });
+    const { done } = await runTracker(path, { duration: 2.8, frameDt: 1 / 30, fps: 30 });
     expect(done.lost).toBe(false);
     const e = errors(done, path);
     expect(e.every((s) => s.c >= 0.5)).toBe(true);
@@ -192,11 +239,54 @@ describe('bar tracker page', () => {
       else d = (v * 0.25) / 2 + v * 0.2;
       return { x: 240, y: y0 - d, turn: 0 };
     };
-    const done = await runTracker(path, { duration: 1.6, frameDt: 1 / 15, fps: 30 });
+    const { done } = await runTracker(path, { duration: 1.6, frameDt: 1 / 15, fps: 30 });
     expect(done.lost).toBe(false);
     const e = errors(done, path);
     const after = e.filter((s) => s.t > 0.9);
     expect(after.length).toBeGreaterThan(5);
     expect(after.every((s) => s.c >= 0.5 && Math.abs(s.ey - e[0].ey) < 1)).toBe(true);
+  });
+
+  it('auto-detects a moving commercial grip-hole plate while ignoring a static background rack plate', async () => {
+    // Static rack plate sits on the left at (115, 450); moving dark 3-hole barbell plate starts at (300, 220) and squats 190 px.
+    const path: Path = (t) => {
+      const depth = t < 0.4 ? 0 : t < 1.3 ? (1 - Math.cos((Math.PI * (t - 0.4)) / 0.9)) / 2 : t < 2.2 ? (1 + Math.cos((Math.PI * (t - 1.3)) / 0.9)) / 2 : 0;
+      return { x: 300, y: 220 + 190 * depth, turn: 0 };
+    };
+    const pixelAt = (X: number, Y: number, t: number) => {
+      const bg = 135 + 20 * Math.sin(X / 37) * Math.cos(Y / 53);
+      const withRack = drawPlate(X, Y, { x: 115, y: 450, turn: 0, r: 58 }, bg);
+      const p = path(t);
+      return drawPlate(X, Y, { ...p, r: 55, gripHoles: true, dark: true }, withRack);
+    };
+    const { done, msgs } = await runTracker(path, { duration: 2.6, frameDt: 1 / 30, fps: 30, auto: true, pixelAt });
+    const detected = msgs.find((m) => m.type === 'detected');
+    expect(detected?.found).toBe(true);
+    // Locked onto the moving plate at (300, 220), not the static rack plate at (115, 450).
+    expect(Math.hypot(detected!.circle.x - 300, detected!.circle.y - 220)).toBeLessThan(8);
+    expect(done.lost).toBe(false);
+    expect(Math.abs(done.diameter / 110 - 1)).toBeLessThan(0.08);
+    const e = errors(done, path);
+    const confident = e.filter((s) => s.c >= 0.5);
+    expect(confident.length).toBeGreaterThan(e.length * 0.9);
+    const e0 = confident[0].ey;
+    expect(Math.max(...confident.map((s) => Math.abs(s.ey - e0)))).toBeLessThan(3);
+  });
+
+  it('recovers tracking after a brief occlusion exceeding 8 frames at 30 fps instead of aborting the set', async () => {
+    const path: Path = (t) => {
+      const depth = t < 0.4 ? 0 : t < 1.2 ? (1 - Math.cos((Math.PI * (t - 0.4)) / 0.8)) / 2 : t < 2.0 ? (1 + Math.cos((Math.PI * (t - 1.2)) / 0.8)) / 2 : 0;
+      return { x: 240, y: 240 + 180 * depth, turn: 0 };
+    };
+    // Someone walks in front of the plate from 0.70 s to 1.05 s (~10 frames at 30 fps).
+    const pixelAt = (X: number, Y: number, t: number) => {
+      if (t >= 0.7 && t <= 1.05) return 90 + 15 * Math.sin(X / 13);
+      return picture(X, Y, path(t));
+    };
+    const { done } = await runTracker(path, { duration: 2.4, frameDt: 1 / 30, fps: 30, pixelAt });
+    expect(done.lost).toBe(false);
+    const after = errors(done, path).filter((s) => s.t > 1.25);
+    expect(after.length).toBeGreaterThan(20);
+    expect(after.every((s) => s.c >= 0.5 && Math.abs(s.ey) < 2)).toBe(true);
   });
 });

@@ -33,6 +33,8 @@ export type TrackerOptions = {
   bg: string;
   text: string;
   muted: string;
+  /** When true, automatically detects the moving barbell plate and starts tracking as soon as the video loads. */
+  autoTrack?: boolean;
 };
 
 export function barTrackerHtml(o: TrackerOptions): string {
@@ -202,12 +204,15 @@ export function barTrackerHtml(o: TrackerOptions): string {
   // When no ring stands out clearly the circle stays where the athlete put it, to be moved or resized by hand.
   function snap() {
     var R0 = 100, k = R0 / Math.max(circle.rx, circle.ry), half = Math.ceil(R0 * 1.6);
-    var e = rimFit(grabColour(circle.x, circle.y, half, k), 2 * half + 1, half, R0 * circle.ry / Math.max(circle.rx, circle.ry));
+    var patch = grabColour(circle.x, circle.y, half, k);
+    var r0 = R0 * circle.ry / Math.max(circle.rx, circle.ry);
+    var e = rimFit(patch, 2 * half + 1, half, r0, 0.4) || rimFit(patch, 2 * half + 1, half, r0, 0.55);
     if (e) {
       circle = { x: circle.x + e.x / k, y: circle.y + e.y / k, rx: e.rx / k, ry: e.ry / k, tilt: e.tilt };
       size.value = String(circle.ry / Math.min(W, H));
     }
     draw();
+    return !!e;
   }
 
   // The plate's rim in a colour patch (ch: red, green, blue planes, side x side, centre at (half, half)) round a circle
@@ -215,21 +220,10 @@ export function barTrackerHtml(o: TrackerOptions): string {
   // A plate has several rings that step clearly in colour all the way round: the edge, the lighter lip many plates
   // have just inside it, a groove, sometimes a printed band further in. The rim is the outermost of them. Colour, not
   // brightness alone: a grey plate in front of a wall just as bright but of another colour still has an edge.
-  // 1. Rays out from the centre of the athlete's circle, from 0.6 to 1.45 times its radius; on each, how sharply the
-  //    colour steps (the mean over 2 px out against the 2 px in) every 1/4 px. The strongest closed line through
-  //    those steps that moves at most 1 px from one ray to the next (dynamic programming, twice round so it
-  //    closes) follows one of the rings, or partly one and partly another: fit an ellipse to it for a first outline.
-  //    Done twice, the second time only from 0.72 to 1.3 times the radius, so that a printed band further in can't
-  //    take the line.
-  // 2. Line the rays up by that outline (1 where it crosses each ray): every ring of the plate is then at the same
-  //    place on all rays, and how clearly it steps is the step 60 % of the rays reach there. The rim is the
-  //    outermost ring that steps at least 15 % as clearly as the clearest and 3 times as clearly as the picture's
-  //    noise (the median step). On each ray take the step nearest that ring, to a fraction of a sample, and fit an
-  //    ellipse to those points, giving less weight to the ones off it (a hand, a rack upright behind the edge).
-  //    Twice, then twice more only within 8 % of the ellipse, to settle it.
-  // 3. Of the two results, the rim is the clear ring that encloses the other; when neither does, the clearer one.
-  //    (An ellipse half on the edge and half on the lip lines up well with itself; the true edge encloses it.)
-  function rimFit(ch, side, half, rU) {
+  // ringQ is the quantile of rays a ring must reach (0.4 = 60 % of rays for clean plates; 0.55 = 45 % fallback for
+  // dark commercial plates with grip cutouts or partial occlusion).
+  function rimFit(ch, side, half, rU, ringQ) {
+    var Q = ringQ != null ? ringQ : 0.4;
     var cr = ch[0], cg = ch[1], cb = ch[2], col = [0, 0, 0];
     var RAYS = 120, DS = 0.25, BAND = 2, LO = 0.6, HI = 1.45, COARSE = 0.25;   // samples DS px apart (COARSE while choosing); BAND px each side of a step
     var cosA = new Float64Array(RAYS), sinA = new Float64Array(RAYS);
@@ -305,7 +299,7 @@ export function barTrackerHtml(o: TrackerOptions): string {
         }
         for (j = 1; j < NR - 1; j++) {
           for (a = 0; a < NA; a++) v60[a] = prof[a][j];
-          var sc = quantile(v60, 0.4);
+          var sc = quantile(v60, Q);
           if (sc > plate.s) plate = { s: sc, x: cx, y: cy };
         }
       }
@@ -383,7 +377,7 @@ export function barTrackerHtml(o: TrackerOptions): string {
       var n = rs[0].s.length, ring = new Float32Array(n), v = new Float32Array(RAYS), top = 0, topJ = -1, fl = noise(rs), K = Math.round(1 / rs.ds);
       for (var j = 0; j < n; j++) {
         for (var a = 0; a < RAYS; a++) v[a] = rs[a].s[j];
-        ring[j] = quantile(v, 0.4);
+        ring[j] = quantile(v, Q);
         if (ring[j] > top && j >= K && j < n - K) { top = ring[j]; topJ = j; }
       }
       rs.ring = ring; rs.noise = fl;
@@ -443,7 +437,7 @@ export function barTrackerHtml(o: TrackerOptions): string {
         for (var j = j0 - W; j <= j0 + W; j++) if (rs[a].s[j] > mx) mx = rs[a].s[j];
         v[a] = mx;
       }
-      return quantile(v, 0.4);
+      return quantile(v, Q);
     }
 
     // 3. The outermost clear result.
@@ -571,20 +565,224 @@ export function barTrackerHtml(o: TrackerOptions): string {
     return 2 / Math.sqrt((c * c) / (e.ry * e.ry) + (s * s) / (e.rx * e.rx));
   }
 
+  // ---- automatic full-frame plate detection ----
+  // Finds the barbell plate without asking the athlete to place the circle first:
+  // 1. Samples several frames across the clip at low resolution (120 px wide) to measure which regions actually move.
+  // 2. On the starting frame, runs an oriented colour-gradient circle Hough transform across plausible plate radii
+  //    (6–30 % of the short side) to find circular/elliptical discs, plus a hub/sleeve-core contrast bonus so
+  //    commercial 3-hole or dark rubber plates stand out from square racks.
+  // 3. Scores each candidate by whether it moves vertically in later frames (eliminating stationary plates sitting
+  //    on a weight tree in the background), then snaps the winner's rim at full resolution with rimFit.
+  function grabFull(sw) {
+    var sh = Math.max(16, Math.round(H * sw / W));
+    if (work.width < sw || work.height < sh) { work.width = Math.max(work.width, sw); work.height = Math.max(work.height, sh); }
+    wctx.fillStyle = '#000'; wctx.fillRect(0, 0, sw, sh);
+    wctx.drawImage(video, 0, 0, W, H, 0, 0, sw, sh);
+    var d = wctx.getImageData(0, 0, sw, sh).data, n = sw * sh;
+    var r = new Float32Array(n), g = new Float32Array(n), b = new Float32Array(n), lum = new Float32Array(n);
+    for (var i = 0, j = 0; i < n; i++, j += 4) {
+      r[i] = d[j]; g[i] = d[j + 1]; b[i] = d[j + 2];
+      lum[i] = 0.299 * d[j] + 0.587 * d[j + 1] + 0.114 * d[j + 2];
+    }
+    return { w: sw, h: sh, r: r, g: g, b: b, lum: lum };
+  }
+
+  function discNcc(a, b, w, h, cx, cy, rad, ox, oy) {
+    var x0 = Math.max(0, Math.ceil(cx - rad)), x1 = Math.min(w - 1, Math.floor(cx + rad));
+    var y0 = Math.max(0, Math.ceil(cy - rad)), y1 = Math.min(h - 1, Math.floor(cy + rad));
+    var r2 = rad * rad, cnt = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+    for (var y = y0; y <= y1; y++) {
+      var y2 = y + oy;
+      if (y2 < 0 || y2 >= h) continue;
+      for (var x = x0; x <= x1; x++) {
+        var x2 = x + ox;
+        if (x2 < 0 || x2 >= w) continue;
+        var dx = x - cx, dy = y - cy;
+        if (dx * dx + dy * dy > r2) continue;
+        var va = a[y * w + x], vb = b[y2 * w + x2];
+        sa += va; sb += vb; saa += va * va; sbb += vb * vb; sab += va * vb; cnt++;
+      }
+    }
+    if (cnt < 20) return 0;
+    var va2 = saa - sa * sa / cnt, vb2 = sbb - sb * sb / cnt;
+    return va2 > 1e-3 && vb2 > 1e-3 ? (sab - sa * sb / cnt) / Math.sqrt(va2 * vb2) : 0;
+  }
+
+  function hubScore(lum, w, h, cx, cy, rad) {
+    // A real barbell plate has a distinct central sleeve/hub contrast inside 0.08..0.28 r against the inner face.
+    var inner = 0, inN = 0, ring = 0, rN = 0, mid = 0, mN = 0;
+    var R = Math.ceil(rad * 0.5);
+    for (var dy = -R; dy <= R; dy++) {
+      var y = Math.round(cy + dy);
+      if (y < 0 || y >= h) continue;
+      for (var dx = -R; dx <= R; dx++) {
+        var x = Math.round(cx + dx);
+        if (x < 0 || x >= w) continue;
+        var q = Math.hypot(dx, dy) / rad, v = lum[y * w + x];
+        if (q < 0.13) { inner += v; inN++; }
+        else if (q < 0.27) { ring += v; rN++; }
+        else if (q < 0.45) { mid += v; mN++; }
+      }
+    }
+    if (!inN || !rN || !mN) return 0;
+    var c1 = Math.abs(ring / rN - inner / inN), c2 = Math.abs(ring / rN - mid / mN);
+    return Math.min(1, (c1 + c2) / 140);
+  }
+
+  async function detectPlate() {
+    var SW = 120, s = SW / W;
+    var span = Math.max(0.1, Math.min(duration - startTime, 10));
+    var frames = [];
+    var NS = duration > startTime + 0.3 ? 9 : 1;
+    for (var k = 0; k < NS; k++) {
+      var t = startTime + (NS > 1 ? (k / (NS - 1)) * span : 0);
+      await seekTo(t);
+      frames.push(grabFull(SW));
+    }
+    await seekTo(startTime);
+    var f0 = frames[0], w = f0.w, h = f0.h, n = w * h;
+    // Colour Sobel gradient on frame 0 so dark plates on dark backgrounds of another hue still produce edges.
+    var gx = new Float32Array(n), gy = new Float32Array(n), mag = new Float32Array(n);
+    var chs = [f0.r, f0.g, f0.b];
+    for (var y = 1; y < h - 1; y++) {
+      for (var x = 1; x < w - 1; x++) {
+        var idx = y * w + x, bestM = 0, bgx = 0, bgy = 0;
+        for (var ci = 0; ci < 3; ci++) {
+          var c = chs[ci];
+          var dx = (c[idx - w + 1] + 2 * c[idx + 1] + c[idx + w + 1]) - (c[idx - w - 1] + 2 * c[idx - 1] + c[idx + w - 1]);
+          var dy = (c[idx + w - 1] + 2 * c[idx + w] + c[idx + w + 1]) - (c[idx - w - 1] + 2 * c[idx - w] + c[idx - w + 1]);
+          var m = Math.hypot(dx, dy);
+          if (m > bestM) { bestM = m; bgx = dx; bgy = dy; }
+        }
+        mag[idx] = bestM;
+        if (bestM > 0) { gx[idx] = bgx / bestM; gy[idx] = bgy / bestM; }
+      }
+    }
+    var sortedMag = Float32Array.from(mag).sort();
+    var thresh = Math.max(24, sortedMag[Math.floor(n * 0.82)]);
+    var edges = [];
+    for (y = 1; y < h - 1; y++) for (x = 1; x < w - 1; x++) {
+      idx = y * w + x;
+      if (mag[idx] >= thresh) edges.push(x, y, gx[idx], gy[idx]);
+    }
+    if (edges.length < 40) return { found: false };
+
+    var minDim = Math.min(w, h), rMin = Math.max(7, Math.round(minDim * 0.06)), rMax = Math.round(minDim * 0.32);
+    var radii = [];
+    for (var rr = rMin; rr <= rMax; rr = Math.max(rr + 1, Math.round(rr * 1.12))) radii.push(rr);
+    var rawCands = [];
+    var acc = new Float32Array(n);
+    for (var ri = 0; ri < radii.length; ri++) {
+      var rad = radii[ri];
+      acc.fill(0);
+      for (var ei = 0; ei < edges.length; ei += 4) {
+        var ex = edges[ei], ey = edges[ei + 1], ux = edges[ei + 2], uy = edges[ei + 3];
+        for (var sg = -1; sg <= 1; sg += 2) {
+          var cx = Math.round(ex + sg * rad * ux), cy = Math.round(ey + sg * rad * uy);
+          if (cx >= 2 && cx < w - 2 && cy >= 2 && cy < h - 2) acc[cy * w + cx] += 1;
+        }
+      }
+      var norm = 2 * Math.PI * rad;
+      var pad = Math.max(2, Math.floor(rad * 0.45));
+      for (y = pad; y < h - pad; y++) {
+        for (x = pad; x < w - pad; x++) {
+          var sum = 0;
+          for (var oy = -1; oy <= 1; oy++) for (var ox = -1; ox <= 1; ox++) sum += acc[(y + oy) * w + (x + ox)];
+          var sc = sum / norm;
+          if (sc > 0.28) rawCands.push({ x: x, y: y, r: rad, hough: sc });
+        }
+      }
+    }
+    rawCands.sort(function (a, b) { return b.hough - a.hough; });
+    var cands = [];
+    for (var ci2 = 0; ci2 < rawCands.length && cands.length < 10; ci2++) {
+      var cand = rawCands[ci2], dup = false;
+      for (var j2 = 0; j2 < cands.length; j2++) {
+        if (Math.hypot(cand.x - cands[j2].x, cand.y - cands[j2].y) < 0.65 * Math.max(cand.r, cands[j2].r)) { dup = true; break; }
+      }
+      if (!dup) cands.push(cand);
+    }
+    if (!cands.length) return { found: false };
+
+    // Score each candidate by hub structure + whether it actually moves vertically during the clip.
+    var anyMoved = false;
+    for (var k2 = 0; k2 < cands.length; k2++) {
+      var c0 = cands[k2];
+      c0.hub = hubScore(f0.lum, w, h, c0.x, c0.y, c0.r);
+      var minStatic = 1, worstK = -1;
+      for (k = 1; k < frames.length; k++) {
+        var st = discNcc(f0.lum, frames[k].lum, w, h, c0.x, c0.y, c0.r * 0.85, 0, 0);
+        if (st < minStatic) { minStatic = st; worstK = k; }
+      }
+      c0.changed = Math.max(0, 1 - minStatic);
+      c0.vertMatch = 0;
+      c0.vertDy = 0;
+      if (worstK > 0 && c0.changed > 0.25) {
+        // Verify this candidate reappears shifted vertically in frame worstK (proving it is the moving barbell plate).
+        var maxDy = Math.round(h * 0.45), maxDx = Math.round(w * 0.16), bestM = 0, bestDy = 0;
+        for (var dy = -maxDy; dy <= maxDy; dy += 2) {
+          if (Math.abs(dy) < Math.max(4, Math.round(c0.r * 0.4))) continue;
+          if (c0.y + dy < c0.r * 0.4 || c0.y + dy > h - c0.r * 0.4) continue;
+          for (var dx = -maxDx; dx <= maxDx; dx += 2) {
+            if (c0.x + dx < c0.r * 0.4 || c0.x + dx > w - c0.r * 0.4) continue;
+            var vm = discNcc(f0.lum, frames[worstK].lum, w, h, c0.x, c0.y, c0.r * 0.82, dx, dy);
+            if (vm > bestM) { bestM = vm; bestDy = dy; }
+          }
+        }
+        c0.vertMatch = bestM;
+        c0.vertDy = Math.abs(bestDy);
+        if (bestM >= 0.48) anyMoved = true;
+      }
+    }
+    for (k2 = 0; k2 < cands.length; k2++) {
+      c0 = cands[k2];
+      var base = c0.hough * (1 + 0.6 * c0.hub);
+      if (anyMoved) {
+        c0.score = (c0.vertMatch >= 0.48 ? base * (2.5 + 2.0 * c0.vertMatch + 0.5 * c0.changed) : base * (0.2 + 0.4 * c0.changed));
+      } else {
+        c0.score = base * (1 + 0.5 * c0.changed);
+      }
+    }
+    cands.sort(function (a, b) { return b.score - a.score; });
+
+    // Try snapping the top candidates at full resolution; pick the first that settles cleanly onto a real plate rim.
+    var picked = null;
+    for (k2 = 0; k2 < Math.min(3, cands.length); k2++) {
+      var cand2 = cands[k2];
+      var vx = cand2.x / s, vy = cand2.y / s, vr = cand2.r / s;
+      circle = { x: vx, y: vy, rx: vr, ry: vr, tilt: 0 };
+      if (snap()) {
+        picked = { x: circle.x, y: circle.y, r: verticalDiameter(circle) / 2, rx: circle.rx, ry: circle.ry, tilt: circle.tilt };
+        break;
+      }
+    }
+    if (!picked && cands[0] && (cands[0].vertMatch >= 0.48 || cands[0].hough > 0.55)) {
+      circle = { x: cands[0].x / s, y: cands[0].y / s, rx: cands[0].r / s, ry: cands[0].r / s, tilt: 0 };
+      size.value = String(circle.ry / Math.min(W, H));
+      draw();
+      picked = { x: circle.x, y: circle.y, r: verticalDiameter(circle) / 2, rx: circle.rx, ry: circle.ry, tilt: circle.tilt };
+    }
+    return picked ? { found: true, circle: picked } : { found: false };
+  }
+
   // ---- tracking ----
   var step = 1, plate;
 
-  function grab(cx, cy, half) {
-    // The square of side 2·half+1 processing pixels around (cx, cy) in video pixels, as grey levels.
-    var side = 2 * half + 1, k = step;
-    var sx = cx - (half + 0.5) / k, sy = cy - (half + 0.5) / k, sw = side / k, sh = side / k;
-    wctx.fillStyle = '#000'; wctx.fillRect(0, 0, side, side);
-    // Clip the source rectangle to the frame: Safari draws nothing for one that runs off the edge.
+  function grabRect(cx, cy, halfX, halfY, k) {
+    var sideX = 2 * halfX + 1, sideY = 2 * halfY + 1;
+    if (work.width < sideX || work.height < sideY) { work.width = Math.max(work.width, sideX); work.height = Math.max(work.height, sideY); }
+    var sx = cx - (halfX + 0.5) / k, sy = cy - (halfY + 0.5) / k, sw = sideX / k, sh = sideY / k;
+    wctx.fillStyle = '#000'; wctx.fillRect(0, 0, sideX, sideY);
     var x0 = Math.max(0, sx), y0 = Math.max(0, sy), x1 = Math.min(W, sx + sw), y1 = Math.min(H, sy + sh);
     if (x1 > x0 && y1 > y0) wctx.drawImage(video, x0, y0, x1 - x0, y1 - y0, (x0 - sx) * k, (y0 - sy) * k, (x1 - x0) * k, (y1 - y0) * k);
-    var d = wctx.getImageData(0, 0, side, side).data, g = new Float32Array(side * side);
+    var d = wctx.getImageData(0, 0, sideX, sideY).data, g = new Float32Array(sideX * sideY);
     for (var i = 0, j = 0; i < g.length; i++, j += 4) g[i] = 0.299 * d[j] + 0.587 * d[j + 1] + 0.114 * d[j + 2];
     return g;
+  }
+
+  function grab(cx, cy, half) {
+    // The square of side 2·half+1 processing pixels around (cx, cy) in video pixels, as grey levels.
+    return grabRect(cx, cy, half, half, step);
   }
 
   // The plate as the first frame shows it, and where each pixel of the matching mask lies on the plate's face, so
@@ -671,15 +869,30 @@ export function barTrackerHtml(o: TrackerOptions): string {
 
   function track(fps) {
     var fileFps = fps > 0 ? fps : CFG.fps > 0 ? CFG.fps : 30;
+    var rate = Math.min(fileFps, 120);
+    // Allow ~1.5 s of brief occlusion (a spotter walking past, severe motion blur) before giving up.
+    var maxLost = Math.max(24, Math.round(rate * 1.5));
     // The scale is fixed now: nothing that moves the circle from here on can change it.
     var major = Math.max(circle.rx, circle.ry), diameter = verticalDiameter(circle), axes = { rx: circle.rx, ry: circle.ry, tilt: circle.tilt || 0 };
     step = RP / major;
     setUpPlate(circle.x, circle.y, circle.rx * step, circle.ry * step, circle.tilt || 0);
     var tm = templateAt(0);
     if (!(tm.norm > 1)) return Promise.resolve(post({ type: 'error', message: '圈里几乎是纯色，认不出杠铃片。把圈对准杠铃片再试。' }));
+    // Half-resolution coarse template for wide recovery searches (fast 30 fps acceleration or post-occlusion re-acquire).
+    var cStep = step / 2, cRP = Math.ceil(RP / 2);
+    var cmx = [], cmy = [], cvalsRaw = [], csum = 0;
+    for (var ci = 0; ci < plate.cnt; ci++) {
+      if ((plate.mx[ci] & 1) !== 0 || (plate.my[ci] & 1) !== 0) continue;
+      cmx.push(plate.mx[ci] >> 1); cmy.push(plate.my[ci] >> 1);
+      cvalsRaw.push(tm.vals[ci]); csum += tm.vals[ci];
+    }
+    var ccnt = cmx.length, cmean = ccnt ? csum / ccnt : 0, cvals = new Float32Array(ccnt), css = 0;
+    for (ci = 0; ci < ccnt; ci++) { cvals[ci] = cvalsRaw[ci] - cmean; css += cvals[ci] * cvals[ci]; }
+    var cNorm = Math.sqrt(css);
+
     var half = RP + SEARCH, x = circle.x, y = circle.y, vx = 0, vy = 0, lastT = null, unsure = 0, lost = false, samples = [], shownT = null;
     // Where the plate was last seen, sure or not: where it stopped when it stopped faster than predicted.
-    var seenX = x, seenY = y;
+    var seenX = x, seenY = y, startX = x, startY = y;
     var span = Math.max(1e-3, duration - startTime);
 
     // The plate's best match in the window around (px, py), video pixels.
@@ -689,12 +902,35 @@ export function barTrackerHtml(o: TrackerOptions): string {
       return m;
     }
 
+    // Wide half-resolution search covering ±rangeX, ±rangeY normal processing pixels around (px, py), refined at full res.
+    function coarseLook(px, py, rangeX, rangeY) {
+      if (!(cNorm > 1)) return null;
+      var rx = Math.ceil(rangeX / 2), ry = Math.ceil(rangeY / 2);
+      var hx = cRP + rx, hy = cRP + ry, sideX = 2 * hx + 1;
+      var g = grabRect(px, py, hx, hy, cStep);
+      var offs = new Int32Array(ccnt);
+      for (var i = 0; i < ccnt; i++) offs[i] = (cmy[i] + hy) * sideX + (cmx[i] + hx);
+      var best = -2, bx = 0, by = 0;
+      for (var oy = -ry; oy <= ry; oy++) {
+        for (var ox = -rx; ox <= rx; ox++) {
+          var base = oy * sideX + ox, a = 0, b = 0, c = 0;
+          for (i = 0; i < ccnt; i++) { var v = g[offs[i] + base]; a += cvals[i] * v; b += v; c += v * v; }
+          var varI = c - b * b / ccnt;
+          var score = varI > 1e-6 ? a / (cNorm * Math.sqrt(varI)) : 0;
+          if (score > best) { best = score; bx = ox; by = oy; }
+        }
+      }
+      if (best < 0.35) return null;
+      return look(px + bx / cStep, py + by / cStep);
+    }
+
     // One frame at media time t. Returns false once the plate is lost.
     function frame(t) {
       // Predict from the last two sure positions, in seconds: a variable frame rate video's frames aren't evenly
       // spaced, and its reported frame rate can be well off the rate it was filmed at.
       var dt = lastT == null ? 0 : t - lastT;
-      var px = x + vx * dt, py = y + vy * dt;
+      var px = unsure > 0 ? seenX : x + vx * dt;
+      var py = unsure > 0 ? seenY : y + vy * dt;
       var m = look(px, py);
       // Best at the edge of the window: the plate may be just beyond it (it sped up or braked harder than
       // predicted). Look again around there.
@@ -705,15 +941,31 @@ export function barTrackerHtml(o: TrackerOptions): string {
         m2 = look(seenX, seenY);
         if (m2.score > m.score && !m2.edge || m.edge && !m2.edge) m = m2;
       }
+      // Still unsure (fast 30 fps acceleration or brief occlusion): run a wide coarse-to-fine search.
+      if (m.edge || m.score < SURE) {
+        var wideY = unsure >= 2 ? 96 : 48, wideX = unsure >= 2 ? 36 : 36;
+        var mc = coarseLook(seenX, seenY, wideX, wideY);
+        if (mc && !mc.edge && (mc.score > m.score || m.edge)) m = mc;
+        if ((m.edge || m.score < SURE) && unsure >= 4 && Math.hypot(startX - seenX, startY - seenY) * step > 20) {
+          var ms = coarseLook(startX, startY, 36, 96);
+          if (ms && !ms.edge && (ms.score > m.score || m.edge)) m = ms;
+        }
+      }
       var nx = m.x, ny = m.y, ok = m.score >= SURE && !m.edge;
       // A match stuck at the edge of the search window is wherever the window ended, not the plate: say it's unsure.
       var c = ok ? m.score : Math.min(m.score, SURE - 0.01);
       samples.push([Math.round(t * 1e6) / 1e6, Math.round(nx * 100) / 100, Math.round(ny * 100) / 100, Math.round(c * 1000) / 1000]);
-      if (!m.edge) { seenX = nx; seenY = ny; }
       if (ok) {
-        if (lastT != null && dt > 0) { vx = (nx - x) / dt; vy = (ny - y) / dt; }
+        seenX = nx; seenY = ny;
+        // Don't compute velocity across an occlusion gap: wait for the next consecutive sure frame.
+        if (lastT != null && dt > 0 && unsure === 0) { vx = (nx - x) / dt; vy = (ny - y) / dt; }
+        else { vx = 0; vy = 0; }
         x = nx; y = ny; lastT = t; unsure = 0; tm = m.tm;
-      } else if (++unsure >= LOST_FRAMES) { lost = true; return false; }
+      } else {
+        if (!m.edge && m.score > 0.35) { seenX = nx; seenY = ny; }
+        vx *= 0.5; vy *= 0.5;
+        if (++unsure >= maxLost) { lost = true; return false; }
+      }
       if (samples.length % 10 === 0) {
         var done = Math.min(1, (t - startTime) / span);
         document.getElementById('bar').style.width = (100 * done) + '%';
@@ -730,7 +982,7 @@ export function barTrackerHtml(o: TrackerOptions): string {
     return bySeeking();
 
     async function bySeeking() {
-      var began = Date.now(), rate = Math.min(fileFps, 120), f0 = Math.round(startTime * fileFps);
+      var began = Date.now(), f0 = Math.round(startTime * fileFps);
       // Seek to the middle of each frame on the file's frame grid, so a seek never lands on a boundary between two.
       for (var n = 0; ; n++) {
         var want = (f0 + 0.5 + n * fileFps / rate) / fileFps;
@@ -748,20 +1000,40 @@ export function barTrackerHtml(o: TrackerOptions): string {
     }
   }
 
+  function setBusyUi(on, label) {
+    busy = on;
+    document.getElementById('busy').style.display = on ? 'block' : 'none';
+    document.getElementById('seekRow').style.visibility = on ? 'hidden' : 'visible';
+    document.getElementById('sizeRow').style.visibility = on ? 'hidden' : 'visible';
+    msg.textContent = label || '';
+  }
+
   window.startTrack = function (fps) {
     if (busy || !W) return post({ type: 'error', message: busy ? '已经在分析了。' : '视频还没载入好，稍等再试。' });
-    busy = true;
-    document.getElementById('busy').style.display = 'block';
-    document.getElementById('seekRow').style.visibility = 'hidden';
-    document.getElementById('sizeRow').style.visibility = 'hidden';
-    msg.textContent = '正在跟踪杠铃片…';
+    setBusyUi(true, '正在跟踪杠铃片…');
     track(fps).catch(function (e) { post({ type: 'error', message: String(e && e.message || e) }); }).then(function () {
-      busy = false;
-      document.getElementById('busy').style.display = 'none';
-      document.getElementById('seekRow').style.visibility = 'visible';
-      document.getElementById('sizeRow').style.visibility = 'visible';
-      msg.textContent = '';
+      setBusyUi(false, '');
       seekTo(startTime).then(draw);
+    });
+  };
+  window.autoDetectAndTrack = function (fps) {
+    if (busy || !W) return post({ type: 'error', message: busy ? '已经在分析了。' : '视频还没载入好，稍等再试。' });
+    setBusyUi(true, '正在自动识别杠铃片…');
+    post({ type: 'detecting' });
+    detectPlate().then(function (res) {
+      post({ type: 'detected', found: !!res.found, circle: res.circle || null });
+      if (!res.found) {
+        setBusyUi(false, '');
+        return seekTo(startTime).then(draw);
+      }
+      msg.textContent = '正在跟踪杠铃片…';
+      return track(fps).then(function () {
+        setBusyUi(false, '');
+        return seekTo(startTime).then(draw);
+      });
+    }).catch(function (e) {
+      setBusyUi(false, '');
+      post({ type: 'error', message: String(e && e.message || e) });
     });
   };
   // For tests: place the circle directly, in video pixels.
@@ -780,6 +1052,7 @@ export function barTrackerHtml(o: TrackerOptions): string {
       msg.textContent = '';
       layout();
       post({ type: 'ready', duration: duration, width: W, height: H });
+      if (CFG.autoTrack) window.autoDetectAndTrack(CFG.fps);
     });
   });
   var viaBlob = false;

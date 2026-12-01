@@ -140,6 +140,16 @@ export default function Result() {
                   <View style={[styles.bar, { width: `${(t.value / scale) * 100}%`, backgroundColor: counted.has(t.id) ? colors.accent : colors.textFaint }]} />
                 </View>
                 <Text style={styles.trialValue}>{decimal(t.value, def.decimals)}</Text>
+                {def.category === 'vbt' && t.video_uri && t.detail?.track != null && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={tr('查看第 {i} 次轨迹视频', { i: i + 1 })}
+                    onPress={() => router.push({ pathname: '/vbt/replay', params: { trialId: String(t.id) } })}
+                    style={styles.trash}
+                  >
+                    <Icon name="play" size={18} color={colors.accent} />
+                  </Pressable>
+                )}
                 {editable(t) && (
                   <Pressable accessibilityRole="button" accessibilityLabel={tr('改第 {i} 次', { i: i + 1 })} onPress={() => setEditing({ id: t.id, n: i + 1, raw: String(t.value) })} style={styles.trash}>
                     <Icon name="edit" size={18} color={colors.textMuted} />

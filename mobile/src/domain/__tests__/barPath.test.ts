@@ -1,4 +1,22 @@
-import { analyseBarPath, countsByDefault, lowPass, REP_FLAG_REASONS, summariseReps, trackedSet, trackTimeScale, trackWarnings, turningPoints, type Rep, type TrackSample } from '../barPath';
+import {
+  analyseBarPath,
+  buildBarOverlay,
+  countsByDefault,
+  lowPass,
+  packTrack,
+  PLATE_SIZES_CM,
+  pxPerCm,
+  REP_FLAG_REASONS,
+  summariseReps,
+  trackedSet,
+  trackTimeScale,
+  trackWarnings,
+  turningPoints,
+  unpackTrack,
+  validPlateCm,
+  type Rep,
+  type TrackSample,
+} from '../barPath';
 
 /**
  * Move from 0 to 1 over u ∈ [0, 1] with a half-sine velocity: the bar reverses out of the bottom with a bounce and
@@ -376,5 +394,95 @@ describe('logging a tracked set', () => {
     // Frame rate unknown: media time is real time.
     expect(trackTimeScale(0, 240)).toBe(1);
     expect(trackTimeScale(null, 120)).toBe(1);
+  });
+});
+
+describe('custom plate diameter scaling', () => {
+  it('scales ROM and velocity linearly with the chosen plate diameter', () => {
+    // 55 cm squat in 1.0 s recorded with a 35 cm plate spanning 200 px (scale = 200 / 35 px/cm).
+    const px = 200 / 35;
+    const phases = squats(1.0);
+    const total = phases.reduce((s, p) => s + p.dur, 0);
+    const samples: TrackSample[] = [];
+    for (let i = 0; i <= total * 60; i++) {
+      const t = i / 60;
+      samples.push({ t, x: 300, y: 800 - heightAt(phases, t) * px, c: 0.95 });
+    }
+    const with35 = analyseBarPath(samples, 200, 1, 35);
+    const with45 = analyseBarPath(samples, 200, 1, 45);
+    expect(with35.reps).toHaveLength(1);
+    // True ROM is 55 cm and MV is 0.55 m/s; reading a 35 cm plate as 45 cm would inflate both by 45/35 (+28.6%).
+    expect(with35.reps[0].romCm).toBeCloseTo(55, 0);
+    expect(with35.reps[0].mv).toBeCloseTo(0.55, 2);
+    expect(with45.reps[0].mv / with35.reps[0].mv).toBeCloseTo(45 / 35, 2);
+  });
+
+  it('offers standard plate presets and falls back to 45 cm outside plausible bounds', () => {
+    expect(PLATE_SIZES_CM).toEqual([45, 35, 28]);
+    expect(validPlateCm(35)).toBe(35);
+    expect(validPlateCm(null)).toBe(45);
+    expect(validPlateCm(5)).toBe(45);
+    expect(validPlateCm(90)).toBe(45);
+    expect(pxPerCm(175, 35)).toBeCloseTo(5, 5);
+  });
+});
+
+describe('2D bar trajectory overlay and compact persistence', () => {
+  it('trims dead air, labels eccentric and concentric phases per kept rep, and computes velocity loss', () => {
+    // 2.5 s of standing before 2 squats (0.8 s and 1.1 s), plus 2.5 s standing after.
+    const phases: Phase[] = [
+      { dur: 2.5, to: 0 },
+      { dur: 1.0, to: -ROM },
+      { dur: 0.8, to: 0 },
+      { dur: 1.0, to: 0 },
+      { dur: 1.0, to: -ROM },
+      { dur: 1.1, to: 0 },
+      { dur: 2.5, to: 0 },
+    ];
+    const samples = film(phases, { jitter: 0.5 });
+    const a = analyseBarPath(samples, 200, 1, 45);
+    expect(a.reps).toHaveLength(2);
+    const overlay = buildBarOverlay(samples, 200, a, [true, true], 1, 45);
+    // Trim cuts away most of the 2.5 s lead-in and 2.5 s walk-out while keeping ~0.6 s / ~0.8 s buffer.
+    expect(overlay.trimStart).toBeGreaterThan(1.4);
+    expect(overlay.trimStart).toBeLessThan(2.2);
+    expect(overlay.trimEnd).toBeGreaterThan(7.8);
+    expect(overlay.trimEnd).toBeLessThan(8.8);
+    expect(overlay.reps).toHaveLength(2);
+    expect(overlay.reps[0].index).toBe(1);
+    expect(overlay.reps[0].eccStart).toBeLessThan(overlay.reps[0].start - 0.6);
+    expect(overlay.reps[1].loss).toBeGreaterThan(0.2);
+    // Trajectory points cover eccentric and concentric phases for both reps with 2D pixel positions.
+    const rep0Ecc = overlay.points.filter((p) => p.rep === 0 && p.phase === 'ecc');
+    const rep0Con = overlay.points.filter((p) => p.rep === 0 && p.phase === 'con');
+    const rep1Con = overlay.points.filter((p) => p.rep === 1 && p.phase === 'con');
+    expect(rep0Ecc.length).toBeGreaterThan(20);
+    expect(rep0Con.length).toBeGreaterThan(20);
+    expect(rep1Con.length).toBeGreaterThan(20);
+    expect(Math.max(...rep0Con.map((p) => p.v))).toBeGreaterThan(0.9);
+    expect(overlay.maxV).toBeGreaterThan(0.9);
+  });
+
+  it('omits excluded reps from the overlay while keeping included ones numbered sequentially', () => {
+    const samples = film(squats(0.7, 0.9, 1.2), { jitter: 0.5 });
+    const a = analyseBarPath(samples, 200);
+    const overlay = buildBarOverlay(samples, 200, a, [false, true, true]);
+    expect(overlay.reps).toHaveLength(2);
+    expect(overlay.reps.map((r) => r.index)).toEqual([1, 2]);
+    expect(overlay.reps[0].mv).toBeCloseTo(a.reps[1].mv, 2);
+  });
+
+  it('packs and unpacks a tracked set without changing rep velocities', () => {
+    const samples = film(squats(0.75, 1.05), { fps: 60, jitter: 0.5 });
+    const before = analyseBarPath(samples, 180, 1, 35);
+    const packed = packTrack({ samples, diameter: 180, plateCm: 35, timeScale: 1, fps: 60, included: [true, true] });
+    const restored = unpackTrack(packed);
+    expect(restored).not.toBeNull();
+    const after = analyseBarPath(restored!.samples, restored!.diameter, restored!.timeScale, restored!.plateCm);
+    expect(after.reps).toHaveLength(2);
+    expect(after.reps[0].mv).toBeCloseTo(before.reps[0].mv, 3);
+    expect(after.reps[1].mv).toBeCloseTo(before.reps[1].mv, 3);
+    expect(restored!.included).toEqual([true, true]);
+    expect(unpackTrack(null)).toBeNull();
   });
 });

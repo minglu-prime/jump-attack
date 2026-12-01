@@ -130,15 +130,15 @@ export const LIFT_SETUP = [
 ];
 
 const LIFT: CaptureGuide = {
-  film: '60 帧，拍完直接圈杠铃片',
+  film: '60 帧，拍完自动识别杠铃片',
   import: '用相机 60 fps 拍的一整组',
   stepsTitle: '怎么拍',
   steps: LIFT_SETUP,
-  checks: ['手机放稳，侧对杠铃端头', '外侧是 45 cm 标准片，整个行程都在画面里'],
+  checks: ['手机放稳，侧对杠铃端头', '杠铃片整个行程都在画面里（小片可在测速页改直径）'],
   feetOverlay: false,
   recordingHint: '做完这一组后，点击停止',
-  doneHint: '下一步圈出杠铃片，自动分析。',
-  tips: '1. 三脚架放在侧面 1.5–2 米，正对杠铃一端。\n2. 外侧挂 45 cm 标准片。\n3. 杠铃片的整个行程都要在画面里。',
+  doneHint: '下一步自动识别杠铃片并分析。',
+  tips: '1. 三脚架放在侧面 1.5–2 米，正对杠铃一端。\n2. 默认按 45 cm 标准片换算，用小片时在测速页切换直径。\n3. 杠铃片的整个行程都要在画面里。',
   maxSeconds: 60,
 };
 

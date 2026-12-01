@@ -10,10 +10,12 @@ import { useBackButton } from '@/components/backButton';
 import { leaveCamera } from '@/components/capture/leave';
 import { Icon } from '@/components/Icon';
 import { FadeIn } from '@/components/motion';
+import { NativeTestCamera } from '@/components/NativeTestCamera';
 import { PoseCamera, type CameraErrorStage, type CameraInfo, type PoseCameraHandle, type Recorded } from '@/components/PoseCamera';
 import { Button, Digits } from '@/components/ui';
 import { getMetric } from '@/domain/metrics';
 import { decimal, tr } from '@/i18n';
+import { loadVisionCamera } from '@/media/nativeCamera';
 import { dropTake, dropTestTakes } from '@/media/takes';
 import { colors, fonts, radius } from '@/theme';
 
@@ -64,6 +66,8 @@ export default function TestCamera() {
   const { width, height } = useWindowDimensions();
   const landscape = width > height;
   const camera = useRef<PoseCameraHandle>(null);
+  const vision = loadVisionCamera();
+  const [targetFps, setTargetFps] = useState(60);
   const [info, setInfo] = useState<CameraInfo | null>(null);
   const [rec, setRec] = useState<Rec>({ name: 'live' });
   useBackButton(() => leaveCamera(rec, () => router.back()));
@@ -125,24 +129,44 @@ export default function TestCamera() {
   const recording = rec.name === 'recording' || rec.name === 'stopping';
   const fatal = rec.name === 'failed' && rec.stage !== 'record';
   const slow = info?.fps != null && info.fps < 50;
+  const can120 = vision != null && (info?.maxFps ?? 0) >= 120;
 
   return (
     <View style={styles.screen}>
-      <PoseCamera
-        key={attempt}
-        ref={camera}
-        pose={false}
-        maxSeconds={maxSeconds}
-        onCamera={setInfo}
-        onRecording={() => {
-          const t = Date.now() / 1000;
-          setRec({ name: 'recording', since: t });
-          setNow(t);
-        }}
-        onRecorded={(take) => setRec({ name: 'recorded', take })}
-        onError={onError}
-        style={StyleSheet.absoluteFill}
-      />
+      {vision ? (
+        <NativeTestCamera
+          key={attempt}
+          ref={camera}
+          vision={vision}
+          targetFps={targetFps}
+          maxSeconds={maxSeconds}
+          onCamera={setInfo}
+          onRecording={() => {
+            const t = Date.now() / 1000;
+            setRec({ name: 'recording', since: t });
+            setNow(t);
+          }}
+          onRecorded={(take) => setRec({ name: 'recorded', take })}
+          onError={onError}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : (
+        <PoseCamera
+          key={attempt}
+          ref={camera}
+          pose={false}
+          maxSeconds={maxSeconds}
+          onCamera={setInfo}
+          onRecording={() => {
+            const t = Date.now() / 1000;
+            setRec({ name: 'recording', since: t });
+            setNow(t);
+          }}
+          onRecorded={(take) => setRec({ name: 'recorded', take })}
+          onError={onError}
+          style={StyleSheet.absoluteFill}
+        />
+      )}
       <SafeAreaView style={StyleSheet.absoluteFill} edges={['left', 'right', 'top', 'bottom']} pointerEvents="box-none">
         <View style={styles.top} pointerEvents="box-none">
           <Pressable accessibilityRole="button" accessibilityLabel={tr('关闭')} onPress={() => leaveCamera(rec, () => router.back())} style={styles.close}>
@@ -155,6 +179,16 @@ export default function TestCamera() {
                 {info.fps ? `${Math.round(info.fps)} fps` : tr('帧率未知')}
                 {info.physical ? '' : tr(' · 录的时候别缩放')}
               </Text>
+            )}
+            {can120 && live && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={tr('切换拍摄帧率')}
+                onPress={() => setTargetFps((f) => (f === 60 ? 120 : 60))}
+                style={styles.fpsSwitch}
+              >
+                <Text style={styles.fpsSwitchText}>{targetFps === 120 ? tr('已选 120 fps') : tr('切到 120 fps')}</Text>
+              </Pressable>
             )}
           </View>
         </View>
@@ -240,6 +274,8 @@ const styles = StyleSheet.create({
   topRight: { alignItems: 'flex-end', gap: 6 },
   title: { color: '#FFFFFF', fontSize: 14, fontWeight: '700', backgroundColor: glass, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, overflow: 'hidden' },
   info: { color: '#FFFFFF', fontFamily: fonts.numeric, fontSize: 15, backgroundColor: glass, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8, overflow: 'hidden' },
+  fpsSwitch: { backgroundColor: colors.accent, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
+  fpsSwitchText: { color: colors.onAccent, fontSize: 12, fontWeight: '700' },
   checks: { position: 'absolute', backgroundColor: glass, borderRadius: 14, padding: 10, gap: 5 },
   checksSide: { left: 12, top: 64, width: 230 },
   checksTop: { left: 12, right: 12, top: 64 },

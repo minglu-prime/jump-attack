@@ -144,6 +144,10 @@ const MIGRATIONS: string[] = [
   ALTER TABLE dunk_attempt ADD COLUMN trial_id INTEGER REFERENCES trial(id) ON DELETE SET NULL;
   ALTER TABLE dunk_attempt ADD COLUMN video_uri TEXT;
   `,
+  `
+  -- Links a workout set to a tracked VBT trial so its bar-path video can be replayed or exported from the workout log.
+  ALTER TABLE set_log ADD COLUMN trial_id INTEGER REFERENCES trial(id) ON DELETE SET NULL;
+  `,
 ];
 
 /**

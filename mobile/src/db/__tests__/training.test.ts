@@ -2,6 +2,7 @@ import { migrate } from '../migrations';
 import { createAthlete } from '../repo';
 import { openMemoryDb } from '../testing/memoryDb';
 import { endPlan, finishWorkout, getActivePlan, lastLoads, listSets, listWorkouts, logSet, setBlocks, startPlan, startWorkout, unlogSet } from '../training';
+import { addVbtSet, getVbtTrial } from '../vbt';
 
 async function setup() {
   const db = openMemoryDb();
@@ -65,5 +66,27 @@ describe('workouts and sets', () => {
     await finishWorkout(db, w.id);
     const [done] = await listWorkouts(db, planId);
     expect(done.finishedAt).not.toBeNull();
+  });
+
+  it('links a workout set to a tracked VBT trial with its trajectory', async () => {
+    const db = await setup();
+    const planId = await startPlan(db, 1, settings);
+    const w = await startWorkout(db, { planId, date: '2026-12-01', sessionCode: 'A', readiness: 'ready', cmjDrop: null, adjustments: [] });
+    const trialId = await addVbtSet(db, 1, 'vbt-s1', 'vbt_squat', {
+      load: 110,
+      v: 0.72,
+      reps: 3,
+      source: 'video',
+      plateCm: 35,
+      videoUri: 'file:///docs/videos/vbt-s1.mp4',
+      track: { d: 180, cm: 35, ts: 1, fps: 60, inc: [1], s: [[0, 30000, 60000, 950], [16667, 30000, 59000, 950]] },
+    });
+    await logSet(db, w.id, { exercise_code: 'back_squat', set_no: 1, reps: 3, load_kg: 110, rpe: 8, mean_velocity: 0.72, trial_id: trialId });
+
+    const [logged] = await listSets(db, w.id);
+    expect(logged).toMatchObject({ exercise_code: 'back_squat', set_no: 1, mean_velocity: 0.72, trial_id: trialId });
+    const trial = await getVbtTrial(db, trialId);
+    expect(trial).toMatchObject({ id: trialId, lift: 'vbt_squat', load: 110, plateCm: 35, videoUri: 'file:///docs/videos/vbt-s1.mp4' });
+    expect(trial?.track?.s).toHaveLength(2);
   });
 });

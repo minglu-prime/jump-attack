@@ -113,7 +113,22 @@ ${POSE_SHARED_JS}
   // ---- The camera.
 
   var WANT = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } };
-  function open(which) { return navigator.mediaDevices.getUserMedia({ audio: false, video: Object.assign({}, which, WANT) }); }
+  var WANT_1080 = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { min: 50, ideal: 60 } };
+  async function open(which) {
+    var s = await navigator.mediaDevices.getUserMedia({ audio: false, video: Object.assign({}, which, WANT) });
+    var t = s.getVideoTracks()[0];
+    // Some Android lenses only expose 60 fps at 1080p: if 720p delivered < 50 fps, probe 1080p@60 before keeping 720p.
+    var fps = settings(t).frameRate;
+    if (fps && fps < 50) {
+      try {
+        end(s);
+        return await navigator.mediaDevices.getUserMedia({ audio: false, video: Object.assign({}, which, WANT_1080) });
+      } catch (e) {
+        return navigator.mediaDevices.getUserMedia({ audio: false, video: Object.assign({}, which, WANT) });
+      }
+    }
+    return s;
+  }
   function end(s) { s.getTracks().forEach(function (t) { t.stop(); }); }
   function settings(t) { try { return t.getSettings() || {}; } catch (e) { return {}; } }
   function capabilities(t) { try { return (t.getCapabilities && t.getCapabilities()) || {}; } catch (e) { return {}; } }

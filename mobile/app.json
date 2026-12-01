@@ -25,11 +25,14 @@
         "usesNonExemptEncryption": false
       },
       "infoPlist": {
-        "NSPhotoLibraryUsageDescription": "用于从相册导入跳跃视频。"
+        "NSPhotoLibraryUsageDescription": "用于从相册导入跳跃视频。",
+        "NSPhotoLibraryAddUsageDescription": "用于将带杠铃轨迹和速率的训练视频保存到相册。",
+        "NSCameraUsageDescription": "用于拍摄跳跃和杠铃速度测试视频。"
       }
     },
     "android": {
       "package": "com.sam18069272581.jumpattack",
+      "permissions": ["CAMERA"],
       "adaptiveIcon": {
         "backgroundColor": "#F1ECE2",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -64,6 +67,14 @@
         "expo-image-picker",
         {
           "photosPermission": "用于从相册导入跳跃视频。"
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "用于读取和保存训练视频。",
+          "savePhotosPermission": "用于将带杠铃轨迹和速率的训练视频保存到相册。",
+          "granularPermissions": ["video"]
         }
       ],
       "expo-localization",
