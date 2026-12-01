@@ -41,8 +41,8 @@ export async function addVbtSet(
     load: number;
     v: number;
     reps: number | null;
-    /** Typed in, tracked from video, or copied from the VBTgo app. */
-    source: 'manual' | 'video' | 'vbtgo';
+    /** Typed in, tracked from video, copied from the VBTgo app, or read from a screenshot via Gemini. */
+    source: 'manual' | 'video' | 'vbtgo' | 'screenshot';
     romCm?: number;
     /** Mean velocity of every rep, in order, when known. */
     repV?: number[];

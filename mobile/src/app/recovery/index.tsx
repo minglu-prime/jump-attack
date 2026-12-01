@@ -9,10 +9,12 @@ import { Button, Card, Chip, LoadFailed, Loading } from '@/components/ui';
 import { listRecoveryDays, saveRecoveryDay, type RecoverySource } from '@/db/recovery';
 import { addDays, shortDate, type ISODate } from '@/domain/dates';
 import { manualProblem, parseNumber } from '@/domain/entry';
+import { parseRecoveryVision } from '@/domain/geminiVision';
 import { parseHealthImport } from '@/domain/healthImport';
 import { formatValue, getCategory, getMetric } from '@/domain/metrics';
 import { readRecovery, RECOVERY_CODES, STATUS_TEXT, type RecoveryDay, type RecoveryKey } from '@/domain/recovery';
 import { localized, tr } from '@/i18n';
+import { pickAndReadScreenshot } from '@/media/visionImport';
 import { useAthlete } from '@/state/athlete';
 import { CONSENT_TITLE, consentText, hasHealthConsent, setHealthConsent } from '@/state/healthConsent';
 import { todayISO } from '@/state/training';
@@ -53,6 +55,7 @@ export default function Recovery() {
   const [date, setDate] = useState<ISODate>(today);
   const [form, setForm] = useState<Form>(toForm(undefined));
   const [saving, setSaving] = useState(false);
+  const [readingShot, setReadingShot] = useState(false);
   const [sources, setSources] = useState<Sources>({});
   const [importNote, setImportNote] = useState<string | null>(null);
   const [savedOn, setSavedOn] = useState<ISODate | null>(null);
@@ -107,6 +110,30 @@ export default function Recovery() {
     setSources((s) => ({ ...s, ...Object.fromEntries(keys.map((k) => [k, 'health'])) }));
     const names = keys.map((k) => getMetric(RECOVERY_CODES[k])!.short ?? getMetric(RECOVERY_CODES[k])!.name).join(tr('、'));
     setImportNote([tr('已从健康导入{names}，核对后点保存。', { names }), ...parsed.problems].join('\n'));
+  }
+
+  async function importFromScreenshot() {
+    setReadingShot(true);
+    try {
+      const out = await pickAndReadScreenshot('recovery');
+      if (out.status === 'canceled') return;
+      if (out.status === 'error') {
+        Alert.alert(tr('识读失败'), out.problem);
+        return;
+      }
+      const parsed = parseRecoveryVision(out.data);
+      if (!parsed.ok) {
+        Alert.alert(tr('识读失败'), parsed.problem);
+        return;
+      }
+      const keys = KEYS.filter((k) => parsed.values[k] != null);
+      setForm((f) => ({ ...f, ...Object.fromEntries(keys.map((k) => [k, String(parsed.values[k])])) }));
+      setSources((s) => ({ ...s, ...Object.fromEntries(keys.map((k) => [k, 'screenshot'])) }));
+      const names = keys.map((k) => getMetric(RECOVERY_CODES[k])!.short ?? getMetric(RECOVERY_CODES[k])!.name).join(tr('、'));
+      setImportNote([tr('已从截图识读{names}，核对后点保存。', { names }), ...parsed.problems].join('\n'));
+    } finally {
+      setReadingShot(false);
+    }
   }
 
   function edit(k: RecoveryKey, t: string) {
@@ -219,8 +246,11 @@ export default function Recovery() {
               <Chip label={tr('昨天')} selected={date === addDays(today, -1)} onPress={() => pickDate(addDays(today, -1))} color={COLOR} />
             </View>
           </View>
-          <Text style={text.caption}>{tr('{date} · 起床后记一次。可以从苹果健康导入，也可以手填。', { date: shortDate(date) })}</Text>
-          <Button label={tr('从苹果健康导入')} variant="secondary" onPress={importFromHealth} />
+          <Text style={text.caption}>{tr('{date} · 起床后记一次。可以从苹果健康导入、选截图识读，也可以手填。', { date: shortDate(date) })}</Text>
+          <View style={styles.importRow}>
+            <Button label={tr('从苹果健康导入')} variant="secondary" onPress={importFromHealth} disabled={readingShot} style={{ flex: 1 }} />
+            <Button label={tr('从截图识读')} variant="secondary" onPress={importFromScreenshot} busy={readingShot} style={{ flex: 1 }} />
+          </View>
           <Pressable accessibilityRole="link" onPress={() => router.push('/recovery/health')}>
             <Text style={styles.smallLink}>{tr('怎么设置快捷指令 · 隐私说明')}</Text>
           </Pressable>
@@ -271,6 +301,7 @@ const styles = StyleSheet.create({
   tileValue: { color: COLOR, fontFamily: fonts.numericBold, fontSize: 32 },
   tileUnit: { color: colors.textMuted, fontSize: 13 },
   formHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  importRow: { flexDirection: 'row', gap: 10 },
   field: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   fieldName: { flex: 1, color: colors.text, fontSize: 14 },
   input: { width: 90, height: 44, borderRadius: 12, backgroundColor: colors.surfaceRaised, color: colors.text, fontFamily: fonts.numeric, fontSize: 22, textAlign: 'center' },
