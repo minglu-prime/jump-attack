@@ -2140,4 +2140,8 @@ export const en: Record<string, string> = {
   '峰值速度': 'Peak v',
   '行程': 'ROM',
   '速度损失': 'Loss',
+  '当前帧': 'Current',
+  '有冲突待处理': 'Conflict',
+  '已开启': 'On',
+  '仅存本机': 'Local only',
 };

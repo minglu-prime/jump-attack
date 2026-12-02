@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useDemoActions, useTabTopEdges } from '@/components/DemoBanner';
 import { Icon } from '@/components/Icon';
+import { PressScale } from '@/components/motion';
 import { Button } from '@/components/ui';
 import { exportAthlete, findSameAthlete, importAthlete } from '@/db/athleteData';
 import { listBodyMass, recordBodyMass } from '@/db/bodyMass';
@@ -23,10 +24,12 @@ import { deleteSavedVideos, savedVideos } from '@/media/videos';
 import { pickBackupText, shareAthleteFile } from '@/sync/files';
 import { useAthlete } from '@/state/athlete';
 import { useLang, type LangChoice } from '@/state/lang';
+import { useOptionalSync } from '@/state/sync';
 import { colors, radius, text } from '@/theme';
 
 export default function Me() {
   const { current, reload } = useAthlete();
+  const sync = useOptionalSync();
   const topEdges = useTabTopEdges();
   // The profile as it was just saved; the form says so until it is edited or replaced (an import, another athlete).
   const [savedAs, setSavedAs] = useState<string | null>(null);
@@ -73,17 +76,22 @@ export default function Me() {
 
           <LanguagePicker />
 
-          <Pressable accessibilityRole="button" onPress={() => router.push('/backup')} style={styles.athlete}>
-            <Icon name="cloud" size={18} color={colors.textMuted} />
+          <PressScale scale={0.98} onPress={() => router.push('/backup')} style={styles.athlete}>
+            <Icon name="cloud" size={18} color={sync?.conflict ? colors.warn : sync?.email ? colors.good : colors.textMuted} />
             <Text style={styles.athleteName}>{tr('数据备份与同步')}</Text>
+            {sync && (
+              <Text style={[styles.syncState, sync.conflict ? styles.syncWarn : sync.email ? styles.syncOn : undefined]}>
+                {sync.conflict ? tr('有冲突待处理') : sync.email ? tr('已开启') : tr('仅存本机')}
+              </Text>
+            )}
             <Icon name="chevronRight" size={18} color={colors.textMuted} />
-          </Pressable>
+          </PressScale>
 
-          <Pressable accessibilityRole="button" onPress={() => router.push('/gemini')} style={styles.athlete}>
+          <PressScale scale={0.98} onPress={() => router.push('/gemini')} style={styles.athlete}>
             <Icon name="gallery" size={18} color={colors.textMuted} />
             <Text style={styles.athleteName}>{tr('AI 截图识读')}</Text>
             <Icon name="chevronRight" size={18} color={colors.textMuted} />
-          </Pressable>
+          </PressScale>
 
           {/* Copies of clips in the app's folder: only the native app ever made them. */}
           {Platform.OS !== 'web' && <OldVideos />}
@@ -377,6 +385,9 @@ const styles = StyleSheet.create({
   athlete: { minHeight: 56, borderRadius: radius.row, backgroundColor: colors.surface, paddingHorizontal: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderColor: 'transparent' },
   athleteSelected: { borderColor: colors.accent },
   athleteName: { flex: 1, color: colors.text, fontSize: 15 },
+  syncState: { color: colors.textMuted, fontSize: 12, fontWeight: '600' },
+  syncOn: { color: colors.good },
+  syncWarn: { color: colors.warn },
   badge: { color: colors.accent, fontSize: 12, fontWeight: '700', backgroundColor: colors.accentTile, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, overflow: 'hidden' },
   addRow: { flexDirection: 'row', gap: 10, alignItems: 'stretch' },
   langRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -384,6 +395,6 @@ const styles = StyleSheet.create({
   langName: { color: colors.text, fontSize: 14, textAlign: 'center' },
   field: { gap: 6 },
   fieldLabel: { color: colors.textMuted, fontSize: 12 },
-  input: { height: 48, borderRadius: 12, backgroundColor: colors.surface, color: colors.text, paddingHorizontal: 14, fontSize: 15 },
+  input: { height: 48, borderRadius: 12, backgroundColor: colors.surface, color: colors.text, paddingHorizontal: 14, fontSize: 16 },
   footnote: { color: colors.textMuted, fontSize: 12, lineHeight: 18 },
 });

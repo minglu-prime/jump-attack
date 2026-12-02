@@ -448,7 +448,10 @@ export default function Analyse() {
                   jump={j}
                   kind={kind}
                   open={open === i}
-                  onToggle={() => setOpen(open === i ? null : i)}
+                  onToggle={() => {
+                    nextLayout();
+                    setOpen(open === i ? null : i);
+                  }}
                   onKeep={() => setKeep((k) => (k.includes(i) ? k.filter((x) => x !== i) : [...k, i]))}
                   kept={keep.includes(i)}
                   onShow={show}
@@ -585,15 +588,15 @@ function JumpCard({
         <Text key={f} style={styles.flag}>{tr('{what}。建议：{advice}', { what: FLAG_TEXT[f].what, advice: FLAG_TEXT[f].advice })}</Text>
       ))}
       {open && (
-        <View style={{ gap: 8 }}>
+        <FadeIn offset={-4} style={{ gap: 8 }}>
           {keys.map((k) => (
             <View key={k.key} style={styles.keyRow}>
-              <Pressable accessibilityRole="button" accessibilityLabel={tr('看{name}帧', { name: k.name })} onPress={() => onShow(e[k.key]!)} style={[styles.keyChip, { borderColor: k.color }]}>
+              <Pressable accessibilityRole="button" accessibilityLabel={tr('看{name}帧', { name: k.name })} hitSlop={4} onPress={() => onShow(e[k.key]!)} style={[styles.keyChip, { borderColor: k.color }]}>
                 <Text style={[styles.keyName, { color: k.color }]}>{k.name}</Text>
                 <Text style={styles.keyFrame}>#{e[k.key]}</Text>
               </Pressable>
               {[-1, 1].map((by) => (
-                <Pressable key={by} accessibilityRole="button" accessibilityLabel={tr('{name}{p}移一帧', { name: k.name, p: by > 0 ? tr('后') : tr('前') })} onPress={() => onNudge(k.key, by)} style={styles.nudge}>
+                <Pressable key={by} accessibilityRole="button" accessibilityLabel={tr('{name}{p}移一帧', { name: k.name, p: by > 0 ? tr('后') : tr('前') })} hitSlop={6} onPress={() => onNudge(k.key, by)} style={styles.nudge}>
                   <Text style={styles.nudgeText}>{by > 0 ? '+1' : '−1'}</Text>
                 </Pressable>
               ))}
@@ -601,7 +604,7 @@ function JumpCard({
           ))}
           {excludable && <Chip label={kept ? tr('已手动计入') : tr('核对过了，计入')} selected={kept} onPress={onKeep} />}
           {kind === 'repeat' && jump.gctS == null && <Text style={styles.muted}>{tr('第一跳之前没有触地，不算 RSI。')}</Text>}
-        </View>
+        </FadeIn>
       )}
     </View>
   );

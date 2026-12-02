@@ -340,20 +340,34 @@ export default function WorkoutScreen() {
                 </Text>
               ) : null}
             </View>
-            {demoFor(p.code) && (
-              <Pressable accessibilityRole="link" accessibilityLabel={tr('{name}怎么做', { name: p.name })} hitSlop={8} onPress={() => router.push({ pathname: '/exercise/[code]', params: { code: p.code } })}>
-                <Text style={styles.demoLink}>{tr('怎么做 ›')}</Text>
-              </Pressable>
-            )}
-            {!done && canSwap(session.items, p.code) && alt && (
-              <Pressable accessibilityRole="button" accessibilityLabel={tr('换成{name}', { name: alt.name })} hitSlop={8} onPress={() => swap(p)}>
-                <Text style={styles.demoLink}>{tr('换成{name}', { name: alt.name })}</Text>
-              </Pressable>
-            )}
-            {!done && (
-              <Pressable accessibilityRole="button" accessibilityLabel={tr('开始{name}的休息', { name: p.name })} hitSlop={8} onPress={() => startRest(p)} style={styles.textBtn}>
-                <Text style={styles.textBtnLabel}>{tr('休息')}</Text>
-              </Pressable>
+            {(demoFor(p.code) || !done) && (
+              <View style={styles.exActions}>
+                {demoFor(p.code) && (
+                  <ActionPill
+                    role="link"
+                    label={tr('{name}怎么做', { name: p.name })}
+                    onPress={() => router.push({ pathname: '/exercise/[code]', params: { code: p.code } })}
+                    textStyle={styles.demoLink}
+                    text={tr('怎么做 ›')}
+                  />
+                )}
+                {!done && canSwap(session.items, p.code) && alt && (
+                  <ActionPill
+                    label={tr('换成{name}', { name: alt.name })}
+                    onPress={() => swap(p)}
+                    textStyle={styles.demoLink}
+                    text={tr('换成{name}', { name: alt.name })}
+                  />
+                )}
+                {!done && (
+                  <ActionPill
+                    label={tr('开始{name}的休息', { name: p.name })}
+                    onPress={() => startRest(p)}
+                    textStyle={styles.textBtnLabel}
+                    text={tr('休息')}
+                  />
+                )}
+              </View>
             )}
             {p.cue ? <Text style={text.caption}>{p.cue}</Text> : null}
             {personalNote(p.code, personal) && <Text style={styles.suggest}>{personalNote(p.code, personal)}</Text>}
@@ -444,6 +458,29 @@ export default function WorkoutScreen() {
         {done ? <Button label={tr('返回训练页')} variant="secondary" onPress={() => router.back()} /> : <Button label={tr('完成训练')} onPress={finish} busy={finishing} />}
       </View>
     </SafeAreaView>
+  );
+}
+
+/** Compact single-row pill action inside an exercise card (demo, swap, rest) with spring press scale and 44pt+ hit area. */
+function ActionPill({ label, text: caption, role = 'button', textStyle, onPress }: { label: string; text: string; role?: 'button' | 'link'; textStyle: object; onPress: () => void }) {
+  const press = usePressScale(0.97);
+  return (
+    <Pressable
+      accessibilityRole={role}
+      accessibilityLabel={label}
+      hitSlop={4}
+      pressRetentionOffset={12}
+      onPressIn={press.onPressIn}
+      onPressOut={press.onPressOut}
+      onPress={() => {
+        tick();
+        onPress();
+      }}
+    >
+      <Animated.View style={[styles.textBtn, press.style]}>
+        <Text style={textStyle}>{caption}</Text>
+      </Animated.View>
+    </Pressable>
   );
 }
 
@@ -797,6 +834,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   content: { padding: 16, gap: 12 },
   exHead: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 },
+  exActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   dose: { color: colors.accent, fontFamily: fonts.numeric, fontSize: 16 },
   badge: { flexGrow: 1, flexShrink: 1, color: colors.warn, fontSize: 12, fontWeight: '700' },
   demoLink: { color: colors.accent, fontSize: 13, fontWeight: '700' },

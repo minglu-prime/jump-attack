@@ -265,3 +265,25 @@ it('rejects slam marks too close together for any throw', async () => {
   // At 240 fps 5 frames is 21 ms: no throw is that fast.
   expect(texts(r.root)).toContain('速度超过 25 m/s');
 });
+
+it('repeats frame stepping while held and highlights the mark at the current frame', async () => {
+  jest.useFakeTimers();
+  try {
+    mockParams = { metric: 'cmj', session: 'cmj-hold', uri: 'file:///clip.mov', fps: '0' };
+    const r = await render();
+    const fwd10 = byLabel(r.root, '前进 10 帧');
+    await act(async () => fwd10.props.onPressIn?.({}));
+    // 280 ms hold threshold + 3 × 65 ms repeats = 3 steps (+30 frames) before release.
+    await act(async () => jest.advanceTimersByTime(280 + 65 * 3));
+    await act(async () => fwd10.props.onPressOut?.({}));
+    // Advancing time after release must not keep stepping.
+    await act(async () => jest.advanceTimersByTime(300));
+    expect(texts(r.root)).toContain('#30');
+
+    await press(byLabel(r.root, '把当前帧标为起跳帧'));
+    expect(texts(r.root)).toContain('#30\n当前帧');
+    await act(async () => r.unmount());
+  } finally {
+    jest.useRealTimers();
+  }
+});

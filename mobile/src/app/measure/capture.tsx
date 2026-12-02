@@ -133,6 +133,6 @@ function ReachFirst() {
 }
 
 const styles = StyleSheet.create({
-  input: { height: 48, borderRadius: 12, backgroundColor: colors.bg, color: colors.text, paddingHorizontal: 14, fontSize: 15 },
+  input: { height: 48, borderRadius: 12, backgroundColor: colors.bg, color: colors.text, paddingHorizontal: 14, fontSize: 16 },
   problem: { color: colors.warn, fontSize: 13 },
 });

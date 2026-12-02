@@ -1,14 +1,14 @@
 import Slider from '@react-native-community/slider';
 import { useEventListener } from 'expo';
-import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
-import { useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { Alert, Animated, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AutoMarker } from '@/components/AutoMarker';
+import { impact, tick, usePressScale } from '@/components/motion';
 import { Button, Chip, Empty } from '@/components/ui';
 import { VIDEO_FILL } from '@/components/videoFill';
 import { addTrial, ensureSession } from '@/db/repo';
@@ -98,6 +98,14 @@ export default function Mark() {
 
   const go = (n: number) => show(Math.max(0, Math.min(last, Math.round(n))));
 
+  function stepBy(delta: number) {
+    setFrame((cur) => {
+      const next = Math.max(0, Math.min(last, cur + delta));
+      seekToFrame(player, next, fileFps);
+      return next;
+    });
+  }
+
   function changeFps(next: number) {
     setCaptureOverride(next);
     if (detectedFps != null) return;
@@ -107,7 +115,7 @@ export default function Mark() {
   }
 
   function mark(i: number) {
-    Haptics.selectionAsync();
+    impact('light');
     setByHand(true);
     setMarks((m) => profile!.marks.map((_, j) => (j === i ? frame : (m[j] ?? null))));
   }
@@ -221,15 +229,18 @@ export default function Mark() {
 
         <View style={styles.stepRow}>
           {[-10, -1, 1, 10].map((d) => (
-            <Pressable key={d} accessibilityRole="button" accessibilityLabel={tr('{p} {d} 帧', { p: d > 0 ? tr('前进') : tr('后退'), d: Math.abs(d) })} onPress={() => go(frame + d)} style={styles.step}>
-              <Text style={styles.stepText}>{d > 0 ? `+${d}` : d}</Text>
-            </Pressable>
+            <HoldStepButton
+              key={d}
+              label={tr('{p} {d} 帧', { p: d > 0 ? tr('前进') : tr('后退'), d: Math.abs(d) })}
+              text={d > 0 ? `+${d}` : String(d)}
+              onStep={() => stepBy(d)}
+            />
           ))}
         </View>
 
         <View style={styles.markRow}>
           {profile.marks.map((m, i) => (
-            <MarkButton key={m.title} {...m} value={marked[i]} color={markColors[i]} onMark={() => mark(i)} onJump={() => marked[i] != null && go(marked[i]!)} />
+            <MarkButton key={m.title} {...m} value={marked[i]} active={marked[i] != null && marked[i] === frame} color={markColors[i]} onMark={() => mark(i)} onJump={() => marked[i] != null && go(marked[i]!)} />
           ))}
         </View>
 
@@ -284,15 +295,83 @@ export default function Mark() {
   );
 }
 
-function MarkButton({ title, hint, value, color, onMark, onJump }: { title: string; hint: string; value: number | null; color: string; onMark: () => void; onJump: () => void }) {
+/** Steps one frame on tap, and repeats every 65 ms after holding for 280 ms so 240 fps clips are quick to scrub. */
+function HoldStepButton({ label, text: caption, onStep }: { label: string; text: string; onStep: () => void }) {
+  const press = usePressScale(0.95);
+  const stepRef = useRef(onStep);
+  useEffect(() => {
+    stepRef.current = onStep;
+  });
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const interval = useRef<ReturnType<typeof setInterval> | null>(null);
+  const repeated = useRef(false);
+
+  const stop = () => {
+    if (timer.current != null) clearTimeout(timer.current);
+    if (interval.current != null) clearInterval(interval.current);
+    timer.current = null;
+    interval.current = null;
+  };
+  useEffect(() => stop, []);
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      pressRetentionOffset={12}
+      style={styles.stepWrap}
+      onPressIn={() => {
+        press.onPressIn();
+        repeated.current = false;
+        stop();
+        timer.current = setTimeout(() => {
+          repeated.current = true;
+          interval.current = setInterval(() => {
+            stepRef.current();
+          }, 65);
+        }, 280);
+      }}
+      onPressOut={() => {
+        press.onPressOut();
+        stop();
+      }}
+      onPress={() => {
+        if (repeated.current) {
+          repeated.current = false;
+          return;
+        }
+        tick();
+        stepRef.current();
+      }}
+    >
+      <Animated.View style={[styles.step, press.style]}>
+        <Text style={styles.stepText}>{caption}</Text>
+      </Animated.View>
+    </Pressable>
+  );
+}
+
+function MarkButton({ title, hint, value, active, color, onMark, onJump }: { title: string; hint: string; value: number | null; active: boolean; color: string; onMark: () => void; onJump: () => void }) {
+  const press = usePressScale(0.97);
   return (
     <View style={styles.markCard}>
-      <Pressable accessibilityRole="button" accessibilityLabel={tr('把当前帧标为{title}', { title })} onPress={onMark} style={[styles.markButton, { borderColor: color }]}>
-        <Text style={[styles.markTitle, { color }]}>{tr('标为{title}', { title })}</Text>
-        <Text style={styles.markHint}>{hint}</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={tr('把当前帧标为{title}', { title })}
+        pressRetentionOffset={12}
+        onPressIn={press.onPressIn}
+        onPressOut={press.onPressOut}
+        onPress={onMark}
+        style={styles.markWrap}
+      >
+        <Animated.View style={[styles.markButton, { borderColor: color }, active && styles.markActive, press.style]}>
+          <Text style={[styles.markTitle, { color }]}>{tr('标为{title}', { title })}</Text>
+          <Text style={styles.markHint}>{hint}</Text>
+        </Animated.View>
       </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel={tr('跳到{title}', { title })} onPress={onJump} disabled={value == null}>
-        <Text style={styles.markValue}>{value == null ? tr('未设') : `#${value}`}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel={tr('跳到{title}', { title })} hitSlop={6} onPress={onJump} disabled={value == null} style={styles.markValueRow}>
+        <Text style={[styles.markValue, active && { color }]}>{value == null ? tr('未设') : `#${value}`}</Text>
+        {active && <Text style={[styles.markCurrent, { color }]}>{tr('当前帧')}</Text>}
       </Pressable>
     </View>
   );
@@ -312,21 +391,26 @@ const styles = StyleSheet.create({
   label: { color: colors.textMuted, fontSize: 12 },
   slowMoHint: { color: colors.warn, fontSize: 12, lineHeight: 18 },
   stepRow: { flexDirection: 'row', gap: 8 },
-  step: { flex: 1, minHeight: 44, paddingVertical: 6, paddingHorizontal: 4, borderRadius: 12, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
-  stepText: { color: colors.text, fontFamily: fonts.numeric, fontSize: 18 },
+  stepWrap: { flex: 1 },
+  step: { minHeight: 44, paddingVertical: 6, paddingHorizontal: 4, borderRadius: 12, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+  stepText: { color: colors.text, fontFamily: fonts.numeric, fontSize: 18, fontVariant: ['tabular-nums'] },
   markRow: { flexDirection: 'row', gap: 10, alignItems: 'stretch' },
   markCard: { flex: 1, gap: 6, alignItems: 'center' },
+  markWrap: { alignSelf: 'stretch' },
   markButton: { alignSelf: 'stretch', minHeight: 60, paddingHorizontal: 8, paddingVertical: 8, borderRadius: radius.chip, borderWidth: 1.5, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+  markActive: { backgroundColor: colors.accentTile },
   markTitle: { fontSize: 15, fontWeight: '700', textAlign: 'center' },
   markHint: { color: colors.textMuted, fontSize: 11, textAlign: 'center' },
-  markValue: { color: colors.textSoft, fontFamily: fonts.numeric, fontSize: 16, padding: 6, textAlign: 'center' },
+  markValueRow: { flexDirection: 'row', alignItems: 'center', gap: 4, padding: 6 },
+  markValue: { color: colors.textSoft, fontFamily: fonts.numeric, fontSize: 16, textAlign: 'center', fontVariant: ['tabular-nums'] },
+  markCurrent: { fontSize: 11, fontWeight: '700' },
   result: { minHeight: 84, borderRadius: radius.card, backgroundColor: colors.surface, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', padding: 12 },
   resultCell: { alignItems: 'center', gap: 2 },
   resultValue: { color: colors.text, fontFamily: fonts.numericBold, fontSize: 36 },
   unit: { color: colors.textMuted, fontSize: 15 },
   problem: { color: colors.textMuted, fontSize: 13, textAlign: 'center', flex: 1 },
   calibrate: { gap: 8 },
-  input: { height: 48, borderRadius: 12, backgroundColor: colors.surface, color: colors.text, paddingHorizontal: 14, fontSize: 15 },
+  input: { height: 48, borderRadius: 12, backgroundColor: colors.surface, color: colors.text, paddingHorizontal: 14, fontSize: 16 },
   touchProblem: { color: colors.warn, fontSize: 12 },
   footer: { paddingHorizontal: 16, paddingTop: 8, gap: 6 },
   savedNote: { color: colors.textMuted, fontSize: 12, textAlign: 'center' },

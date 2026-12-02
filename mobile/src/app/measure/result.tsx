@@ -144,6 +144,7 @@ export default function Result() {
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={tr('查看第 {i} 次轨迹视频', { i: i + 1 })}
+                    hitSlop={6}
                     onPress={() => router.push({ pathname: '/vbt/replay', params: { trialId: String(t.id) } })}
                     style={styles.trash}
                   >
@@ -151,11 +152,11 @@ export default function Result() {
                   </Pressable>
                 )}
                 {editable(t) && (
-                  <Pressable accessibilityRole="button" accessibilityLabel={tr('改第 {i} 次', { i: i + 1 })} onPress={() => setEditing({ id: t.id, n: i + 1, raw: String(t.value) })} style={styles.trash}>
+                  <Pressable accessibilityRole="button" accessibilityLabel={tr('改第 {i} 次', { i: i + 1 })} hitSlop={6} onPress={() => setEditing({ id: t.id, n: i + 1, raw: String(t.value) })} style={styles.trash}>
                     <Icon name="edit" size={18} color={colors.textMuted} />
                   </Pressable>
                 )}
-                <Pressable accessibilityRole="button" accessibilityLabel={tr('删除第 {i} 次', { i: i + 1 })} onPress={() => remove(t, i + 1)} style={styles.trash}>
+                <Pressable accessibilityRole="button" accessibilityLabel={tr('删除第 {i} 次', { i: i + 1 })} hitSlop={6} onPress={() => remove(t, i + 1)} style={styles.trash}>
                   <Icon name="trash" size={18} color={colors.textMuted} />
                 </Pressable>
               </View>
