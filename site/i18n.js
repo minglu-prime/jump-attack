@@ -17,7 +17,7 @@ var en = {
   'hero.lede': 'See how many centimetres you are from the dunk line, whether strength or reactivity is holding you back, and what to train today. The plan changes after every test.',
   'hero.app': 'Open web app →',
   'hero.ways': 'Three ways to open',
-  'hero.note': 'Open source · Data stays on your phone first · No analytics or tracking',
+  'hero.note': '<a href="https://github.com/minglu-prime/jump-attack" target="_blank" rel="noopener">Open source on GitHub</a> · Data stays on your phone first · No analytics or tracking',
 
   'tester.label': 'Reach tester demo: drag the slider to see how far you are from the dunk line',
   'tester.reach': 'Running reach',

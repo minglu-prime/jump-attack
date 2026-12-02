@@ -75,7 +75,7 @@ export default function Vbt() {
                 {l.zone}
                 {est?.oneRm ? tr(' · 估算 1RM {oneRm} kg', { oneRm: Math.round(est.oneRm) }) : ''}
               </Text>
-              <Button label={tr('开始')} onPress={() => router.push({ pathname: '/vbt/[lift]', params: { lift: code, session: newSessionId() } })} style={{ height: 40, paddingHorizontal: 18 }} />
+              <Button label={tr('开始')} onPress={() => router.push({ pathname: '/vbt/[lift]', params: { lift: code, session: newSessionId() } })} style={styles.startBtn} />
             </View>
           </Card>
         );
@@ -183,7 +183,7 @@ function SlamCard() {
       {failed && <Text style={styles.problem}>{tr('没读到上次的设置，手填一下')}</Text>}
       <View style={styles.foot}>
         <Text style={[text.caption, { flex: 1 }]}>{tr('最好用 240 fps 慢动作拍')}</Text>
-        <Button label={tr('开始')} accessibilityLabel={tr('开始药球下砸')} onPress={start} disabled={!ready} style={{ height: 40, paddingHorizontal: 18 }} />
+        <Button label={tr('开始')} accessibilityLabel={tr('开始药球下砸')} onPress={start} disabled={!ready} style={styles.startBtn} />
       </View>
     </Card>
   );
@@ -215,8 +215,9 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
   v: { color: COLOR, fontFamily: fonts.numericBold, fontSize: 26 },
   unit: { color: colors.textMuted, fontSize: 12 },
-  chips: { flexDirection: 'row', gap: 8 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   foot: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  startBtn: { minHeight: 40, paddingHorizontal: 18, paddingVertical: 8 },
   zone: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.divider },
   zoneRange: { color: colors.textSoft, fontFamily: fonts.numeric, fontSize: 16 },
 });

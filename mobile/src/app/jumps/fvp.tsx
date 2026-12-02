@@ -258,7 +258,7 @@ const styles = StyleSheet.create({
   loadRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.divider },
   load: { width: 64, color: colors.text, fontFamily: fonts.numeric, fontSize: 18 },
   jumps: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  jump: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, height: 28, borderRadius: 14, backgroundColor: colors.surfaceRaised },
+  jump: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 4, minHeight: 28, borderRadius: 14, backgroundColor: colors.surfaceRaised },
   jumpText: { color: colors.textSoft, fontFamily: fonts.numeric, fontSize: 15 },
   mean: { color: COLOR, fontFamily: fonts.numericBold, fontSize: 20 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

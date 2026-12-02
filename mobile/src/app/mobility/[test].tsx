@@ -111,8 +111,8 @@ export default function MobilityEntry() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   content: { padding: 16, gap: 12 },
-  sideHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  link: { color: colors.purple, fontSize: 13, fontWeight: '600' },
+  sideHead: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  link: { color: colors.purple, fontSize: 13, fontWeight: '600', paddingVertical: 6, paddingHorizontal: 8 },
   inputRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
   input: { flex: 1, height: 56, borderRadius: radius.chip, backgroundColor: colors.surfaceRaised, paddingHorizontal: 14, color: colors.text, fontFamily: fonts.numericBold, fontSize: 32 },
   unit: { color: colors.textMuted, fontSize: 18, width: 28 },

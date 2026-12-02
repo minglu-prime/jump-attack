@@ -1,12 +1,11 @@
-import * as Haptics from 'expo-haptics';
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
-import { AccessibilityInfo, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, Alert, Animated, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Icon } from '@/components/Icon';
-import { FadeIn, nextLayout, Swap, useReduceMotion } from '@/components/motion';
+import { cheer, FadeIn, impact, nextLayout, PressScale, Swap, tick, usePressScale, useReduceMotion, warn } from '@/components/motion';
 import { ScoreScale } from '@/components/ScoreScale';
 import { AdjustmentNote } from '@/components/training';
 import { Button, Card, Empty, LoadFailed, Loading } from '@/components/ui';
@@ -123,9 +122,13 @@ export default function WorkoutScreen() {
   const fromLast = (code: string) => (loads[code] != null ? setTarget(loads[code], null, day.state, day.block) : null);
 
   async function toggle(p: Prescription, setNo: number, entry: LoggedSet | null) {
-    Haptics.selectionAsync();
-    if (entry) await logSet(db, workout.id, entry);
-    else await unlogSet(db, workout.id, p.code, setNo);
+    if (entry) {
+      impact('light');
+      await logSet(db, workout.id, entry);
+    } else {
+      tick();
+      await unlogSet(db, workout.id, p.code, setNo);
+    }
     // A stop note may appear or go: the cards below ease to their new place.
     nextLayout();
     await reload();
@@ -134,7 +137,10 @@ export default function WorkoutScreen() {
     if (v == null) return;
     const others = sets.filter((s) => s.exercise_code === p.code && s.set_no !== setNo && s.mean_velocity != null).map((s) => s.mean_velocity!);
     const check = checkSet(v, suggested[p.code]?.minV ?? null, others.length ? Math.max(...others) : null);
-    if (check.stop) AccessibilityInfo.announceForAccessibility([tr('今天到这里为止'), tr('{why}。{name}剩下的组今天不做了，硬练只会积累疲劳。', { why: check.why, name: p.name })].join(' '));
+    if (check.stop) {
+      warn();
+      AccessibilityInfo.announceForAccessibility([tr('今天到这里为止'), tr('{why}。{name}剩下的组今天不做了，硬练只会积累疲劳。', { why: check.why, name: p.name })].join(' '));
+    }
   }
 
   // Whether the exercise's latest set with a bar speed says to stop; shown on its card instead of a pop-up mid-session.
@@ -149,7 +155,7 @@ export default function WorkoutScreen() {
   async function logWarmup(lift: string, kg: number, v: number) {
     if (!current) return;
     await addVbtSet(db, current.id, `warmup-${workout.id}-${lift}`, lift, { load: kg, v, reps: null, source: 'manual' });
-    Haptics.selectionAsync();
+    impact('light');
     await reload();
   }
 
@@ -164,6 +170,7 @@ export default function WorkoutScreen() {
       setFinishing(true);
       try {
         await finishWorkout(db, workout.id);
+        cheer();
         // The summary opens at the top and the footer turns into 返回: both ease in rather than jump.
         nextLayout();
         await reload();
@@ -369,12 +376,13 @@ function WarmupRow({
       </Text>
       <View style={styles.setRow}>
         <Text style={styles.setNo}>{tr('热')}</Text>
-        <Field value={kg} onChange={setKg} placeholder={usualKg != null ? String(usualKg) : '—'} unit="kg" label={tr('热身重量')} editable decimal />
-        <Field value={v} onChange={setV} placeholder="0.00" unit="m/s" label={tr('热身速度')} editable decimal />
-        <Pressable accessibilityRole="button" accessibilityLabel={tr('录像测热身速度')} onPress={film} style={styles.iconBtn}>
-          <Icon name="camera" size={18} color={colors.accent} />
-        </Pressable>
-        <View style={{ flex: 1 }} />
+        <View style={styles.fields}>
+          <Field value={kg} onChange={setKg} placeholder={usualKg != null ? String(usualKg) : '—'} unit="kg" label={tr('热身重量')} editable decimal />
+          <Field value={v} onChange={setV} placeholder="0.00" unit="m/s" label={tr('热身速度')} editable decimal />
+          <PressScale scale={0.94} hitSlop={6} accessibilityLabel={tr('录像测热身速度')} onPress={film} style={styles.iconBtn}>
+            <Icon name="camera" size={18} color={colors.accent} />
+          </PressScale>
+        </View>
         <Button label={tr('记录')} variant="secondary" onPress={save} />
       </View>
     </View>
@@ -406,6 +414,7 @@ function SetRow({
   onReplay?: () => void;
 }) {
   const loaded = isLoaded(p);
+  const checkPress = usePressScale(0.94);
   const [reps, setReps] = useState(entry ? String(entry.reps) : '');
   const [kg, setKg] = useState(entry?.load_kg != null ? String(entry.load_kg) : '');
   const [rpe, setRpe] = useState(entry?.rpe != null ? formatRpe(entry.rpe) : '');
@@ -457,26 +466,31 @@ function SetRow({
         {tracksVelocity && <Field value={v} onChange={setV} placeholder={minV != null ? decimal(minV, 2) : '—'} unit="m/s" editable={!checked && !locked} decimal />}
       </View>
       {tracksVelocity && !checked && !locked && onFilm && (
-        <Pressable accessibilityRole="button" accessibilityLabel={tr('录像测 {name} 第 {setNo} 组速度', { name: p.name, setNo })} onPress={film} style={styles.iconBtn}>
+        <PressScale scale={0.94} hitSlop={6} accessibilityLabel={tr('录像测 {name} 第 {setNo} 组速度', { name: p.name, setNo })} onPress={film} style={styles.iconBtn}>
           <Icon name="camera" size={18} color={colors.accent} />
-        </Pressable>
+        </PressScale>
       )}
       {onReplay && (
-        <Pressable accessibilityRole="button" accessibilityLabel={tr('查看 {name} 第 {setNo} 组轨迹视频', { name: p.name, setNo })} onPress={onReplay} style={styles.iconBtn}>
+        <PressScale scale={0.94} hitSlop={6} accessibilityLabel={tr('查看 {name} 第 {setNo} 组轨迹视频', { name: p.name, setNo })} onPress={onReplay} style={styles.iconBtn}>
           <Icon name="play" size={18} color={colors.accent} />
-        </Pressable>
+        </PressScale>
       )}
       <Pressable
         accessibilityRole="checkbox"
         accessibilityState={{ checked, disabled: locked }}
         accessibilityLabel={tr('{name} 第 {setNo} 组{p}', { name: p.name, setNo, p: checked ? tr('已完成') : '' })}
         disabled={locked}
+        hitSlop={4}
+        pressRetentionOffset={12}
+        onPressIn={checkPress.onPressIn}
+        onPressOut={checkPress.onPressOut}
         onPress={press}
-        style={[styles.check, checked && styles.checkDone]}
       >
-        <Swap id={checked} pop>
-          <Icon name="check" size={18} strokeWidth={3} color={checked ? colors.onAccent : colors.textFaint} />
-        </Swap>
+        <Animated.View style={[styles.check, checked && styles.checkDone, checkPress.style]}>
+          <Swap id={checked} pop>
+            <Icon name="check" size={18} strokeWidth={3} color={checked ? colors.onAccent : colors.textFaint} />
+          </Swap>
+        </Animated.View>
       </Pressable>
     </View>
   );
@@ -595,15 +609,15 @@ const styles = StyleSheet.create({
   setRowBelow: { borderWidth: 1, borderColor: colors.warn },
   stop: { borderRadius: radius.row, borderWidth: 1, borderColor: colors.warn, padding: 12, gap: 4 },
   stopTitle: { color: colors.warn, fontSize: 13, fontWeight: '700' },
-  setRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, paddingHorizontal: 8, borderRadius: radius.chip },
+  setRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, paddingHorizontal: 8, borderRadius: 12 },
   setRowDone: { backgroundColor: colors.accentTile },
-  setNo: { width: 18, color: colors.textMuted, fontFamily: fonts.numeric, fontSize: 16, textAlign: 'center' },
+  setNo: { width: 18, color: colors.textMuted, fontFamily: fonts.numeric, fontSize: 16, textAlign: 'center', fontVariant: ['tabular-nums'] },
   fields: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 10, rowGap: 6 },
   field: { flexDirection: 'row', alignItems: 'baseline', gap: 3 },
   // A fixed width: a web <input> is otherwise ~20 characters wide and pushes the row off the screen.
-  input: { width: 56, height: 36, paddingHorizontal: 8, borderRadius: 10, backgroundColor: colors.surfaceRaised, color: colors.text, fontFamily: fonts.numeric, fontSize: 18, textAlign: 'center' },
+  input: { width: 56, height: 36, paddingHorizontal: 8, borderRadius: 10, backgroundColor: colors.surfaceRaised, color: colors.text, fontFamily: fonts.numeric, fontSize: 18, textAlign: 'center', fontVariant: ['tabular-nums'] },
   unit: { color: colors.textMuted, fontSize: 11 },
-  check: { width: 40, height: 40, borderRadius: 12, borderWidth: 1.5, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
+  check: { width: 40, height: 40, borderRadius: 10, borderWidth: 1.5, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
   checkDone: { backgroundColor: colors.accent, borderColor: colors.accent },
   iconBtn: { width: 34, height: 34, borderRadius: 10, backgroundColor: colors.surfaceRaised, alignItems: 'center', justifyContent: 'center' },
   stats: { flexDirection: 'row', gap: 8 },

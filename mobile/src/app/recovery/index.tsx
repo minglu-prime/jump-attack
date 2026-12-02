@@ -241,15 +241,15 @@ export default function Recovery() {
         <Card style={{ gap: 12 }}>
           <View style={styles.formHead}>
             <Text style={text.section}>{tr('记录')}</Text>
-            <View style={{ flexDirection: 'row', gap: 6 }}>
+            <View style={styles.dateChips}>
               <Chip label={tr('今天')} selected={date === today} onPress={() => pickDate(today)} color={COLOR} />
               <Chip label={tr('昨天')} selected={date === addDays(today, -1)} onPress={() => pickDate(addDays(today, -1))} color={COLOR} />
             </View>
           </View>
           <Text style={text.caption}>{tr('{date} · 起床后记一次。可以从苹果健康导入、选截图识读，也可以手填。', { date: shortDate(date) })}</Text>
           <View style={styles.importRow}>
-            <Button label={tr('从苹果健康导入')} variant="secondary" onPress={importFromHealth} disabled={readingShot} style={{ flex: 1 }} />
-            <Button label={tr('从截图识读')} variant="secondary" onPress={importFromScreenshot} busy={readingShot} style={{ flex: 1 }} />
+            <Button label={tr('从苹果健康导入')} variant="secondary" onPress={importFromHealth} disabled={readingShot} style={styles.importBtn} />
+            <Button label={tr('从截图识读')} variant="secondary" onPress={importFromScreenshot} busy={readingShot} style={styles.importBtn} />
           </View>
           <Pressable accessibilityRole="link" onPress={() => router.push('/recovery/health')}>
             <Text style={styles.smallLink}>{tr('怎么设置快捷指令 · 隐私说明')}</Text>
@@ -300,14 +300,16 @@ const styles = StyleSheet.create({
   tile: { width: '48%', flexGrow: 1, backgroundColor: colors.surface, borderRadius: radius.row, padding: 14, gap: 4 },
   tileValue: { color: COLOR, fontFamily: fonts.numericBold, fontSize: 32 },
   tileUnit: { color: colors.textMuted, fontSize: 13 },
-  formHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  importRow: { flexDirection: 'row', gap: 10 },
+  formHead: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  dateChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  importRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'stretch' },
+  importBtn: { flexGrow: 1, minWidth: 140 },
   field: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   fieldName: { flex: 1, color: colors.text, fontSize: 14 },
   input: { width: 90, height: 44, borderRadius: 12, backgroundColor: colors.surfaceRaised, color: colors.text, fontFamily: fonts.numeric, fontSize: 22, textAlign: 'center' },
   unit: { width: 44, color: colors.textMuted, fontSize: 12 },
   problem: { color: colors.warn, fontSize: 13 },
   link: { color: COLOR, fontSize: 14, textAlign: 'center', padding: 8 },
-  smallLink: { color: COLOR, fontSize: 13, textAlign: 'center' },
+  smallLink: { color: COLOR, fontSize: 13, textAlign: 'center', paddingVertical: 6, paddingHorizontal: 8 },
   note: { color: colors.good, fontSize: 13 },
 });

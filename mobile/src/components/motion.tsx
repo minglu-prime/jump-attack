@@ -1,6 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { AccessibilityInfo, Animated, Easing, LayoutAnimation, Pressable, Text, type PressableProps, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { AccessibilityInfo, Animated, Easing, LayoutAnimation, Pressable, StyleSheet, Text, type PressableProps, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 
 import { motion } from '@/theme';
 
@@ -60,7 +60,26 @@ export function tick() {
   }
 }
 
-/** A success buzz for a moment worth celebrating (a new record). Same guarantees as {@link tick}. */
+/** A light or medium physical thud for commits (checking a set, hitting the rim). Same guarantees as {@link tick}. */
+export function impact(level: 'light' | 'medium' = 'light') {
+  try {
+    const style = level === 'medium' ? Haptics.ImpactFeedbackStyle?.Medium : Haptics.ImpactFeedbackStyle?.Light;
+    Haptics.impactAsync?.(style)?.catch(() => {});
+  } catch {
+    // no haptics here
+  }
+}
+
+/** A warning buzz when a guard rail trips (e.g. VBT velocity drop stop). Same guarantees as {@link tick}. */
+export function warn() {
+  try {
+    Haptics.notificationAsync?.(Haptics.NotificationFeedbackType?.Warning)?.catch(() => {});
+  } catch {
+    // no haptics here
+  }
+}
+
+/** A success buzz for a moment worth celebrating (a new record, a made dunk, a finished workout). Same guarantees as {@link tick}. */
 export function cheer() {
   try {
     Haptics.notificationAsync?.(Haptics.NotificationFeedbackType?.Success)?.catch(() => {});
@@ -96,7 +115,7 @@ export function Rise({ children, index = 0, style }: { children: ReactNode; inde
  * With `pop`, it also grows from just under full size: for a tick or a badge confirming something just happened.
  * With `delay`, it stays invisible that long first (with less motion asked for, it then appears without a fade).
  */
-export function FadeIn({ children, pop, delay = 0, style }: { children: ReactNode; pop?: boolean; delay?: number; style?: StyleProp<ViewStyle> }) {
+export function FadeIn({ children, pop, delay = 0, offset = 0, style }: { children: ReactNode; pop?: boolean; delay?: number; offset?: number; style?: StyleProp<ViewStyle> }) {
   const reduce = useReduceMotion();
   const [p] = useState(() => new Animated.Value(0));
   useEffect(() => {
@@ -110,7 +129,8 @@ export function FadeIn({ children, pop, delay = 0, style }: { children: ReactNod
     return () => a.stop();
   }, [p, reduce, delay]);
   const scale = pop ? p.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] }) : 1;
-  return <Animated.View style={[style, { opacity: p, transform: [{ scale }] }]}>{children}</Animated.View>;
+  const translateY = offset && reduce === false ? p.interpolate({ inputRange: [0, 1], outputRange: [offset, 0] }) : 0;
+  return <Animated.View style={[style, { opacity: p, transform: [{ translateY }, { scale }] }]}>{children}</Animated.View>;
 }
 
 /**
@@ -151,19 +171,26 @@ export function Turn({ children, open, turned = 180 }: { children: ReactNode; op
   return <Animated.View style={{ transform: [{ rotate }] }}>{children}</Animated.View>;
 }
 
-type PressScaleProps = Omit<PressableProps, 'style' | 'children'> & { children: ReactNode; style?: StyleProp<ViewStyle>; haptic?: boolean };
+type PressScaleProps = Omit<PressableProps, 'style' | 'children'> & {
+  children: ReactNode;
+  style?: StyleProp<ViewStyle>;
+  haptic?: boolean;
+  /** Custom haptic called on press instead of the default light tick. */
+  onHaptic?: () => void;
+  /** Target scale while pressed; defaults to `motion.pressScale`. */
+  scale?: number;
+};
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 /**
- * A button that gives under the thumb (scales down a touch) and ticks, so every tap feels answered. Each press picks
- * up from wherever the last one left off, so quick taps never queue. With less motion asked for, it dims instead.
+ * Shared spring press-scale state for custom pressables (checkboxes, score cells) that need a single `Pressable` node
+ * in the accessibility tree while still scaling on press-in and dimming under Reduce Motion.
  */
-export function PressScale({ children, style, haptic = true, onPress, onPressIn, onPressOut, ...rest }: PressScaleProps) {
+export function usePressScale(scale = motion.pressScale) {
   const reduce = useReduceMotion();
   const [s] = useState(() => new Animated.Value(1));
   const [dim, setDim] = useState(false);
-  // Less motion asked for while pressed (or the setting not known yet): no button is ever left shrunk.
   useEffect(() => {
     if (reduce === false) return;
     s.stopAnimation();
@@ -174,30 +201,61 @@ export function PressScale({ children, style, haptic = true, onPress, onPressIn,
       setDim(v !== 1);
       return;
     }
-    // Starting an animation stops the running one, so this carries on from the current scale.
     Animated.spring(s, { toValue: v, useNativeDriver: true, ...motion.press }).start();
   };
+  return {
+    style: [{ transform: [{ scale: s }] }, dim && { opacity: 0.8 }] as StyleProp<ViewStyle>,
+    onPressIn: () => to(scale),
+    onPressOut: () => to(1),
+  };
+}
+
+/**
+ * A button that gives under the thumb (scales down a touch) and ticks, so every tap feels answered. Each press picks
+ * up from wherever the last one left off, so quick taps never queue. With less motion asked for, it dims instead.
+ */
+export function PressScale({ children, style, haptic = true, onHaptic, scale = motion.pressScale, onPress, onPressIn, onPressOut, ...rest }: PressScaleProps) {
+  const press = usePressScale(scale);
   return (
     <AnimatedPressable
       accessibilityRole="button"
+      pressRetentionOffset={12}
       onPressIn={(e) => {
-        to(motion.pressScale);
+        press.onPressIn();
         onPressIn?.(e);
       }}
       onPressOut={(e) => {
-        to(1);
+        press.onPressOut();
         onPressOut?.(e);
       }}
       onPress={(e) => {
-        if (haptic) tick();
+        if (haptic) (onHaptic ?? tick)();
         onPress?.(e);
       }}
-      style={[style, { transform: [{ scale: s }] }, dim && { opacity: 0.8 }]}
+      style={[style, press.style]}
       {...rest}
     >
       {children}
     </AnimatedPressable>
   );
+}
+
+/**
+ * A compositor-only curtain anchored to the right edge that shrinks from `scaleX: 1` to `0`, revealing an SVG chart
+ * left-to-right without touching non-native SVG attributes. Renders nothing when Reduce Motion is enabled.
+ */
+export function ChartMask({ color, active }: { color: string; active: boolean }) {
+  const reduce = useReduceMotion();
+  const [cover] = useState(() => new Animated.Value(1));
+  useEffect(() => {
+    if (!active || reduce !== false) return;
+    cover.setValue(1);
+    const a = Animated.timing(cover, { toValue: 0, duration: motion.chart, easing: ease, useNativeDriver: true });
+    a.start();
+    return () => a.stop();
+  }, [active, cover, reduce]);
+  if (!active || reduce !== false) return null;
+  return <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: color, transformOrigin: 'right', transform: [{ scaleX: cover }] }]} />;
 }
 
 /**

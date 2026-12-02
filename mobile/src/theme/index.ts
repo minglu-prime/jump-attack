@@ -42,24 +42,25 @@ export const radius = { card: 20, row: 18, button: 16, chip: 14 };
  */
 export const motion = {
   /** A section or note arriving: fades in while rising `rise` px. */
-  enter: 240,
+  enter: 220,
   rise: 8,
   /** Siblings arrive one after another, `stagger` apart, the first `staggerMax` only: a long list doesn't wait. */
   stagger: 35,
   staggerMax: 4,
   /** One state replacing another in place (loading → content, a label → a spinner, a number → a tick). */
-  swap: 180,
+  swap: 160,
   /** Size and position changes: expanding, collapsing, rows added or removed. */
   layout: 220,
   /** Pressing gives a little under the thumb and springs back without overshoot. */
-  pressScale: 0.98,
-  press: { stiffness: 420, damping: 34, mass: 1 },
-  /** A key number rolling to its new value. */
+  pressScale: 0.97,
+  press: { stiffness: 440, damping: 34, mass: 1 },
+  /** A key number rolling to its new value, or a chart revealing left-to-right. */
   count: 600,
+  chart: 260,
   /** A spinner waits this long before fading in: most local reads are done by then, and it never flashes. */
   loadingDelay: 120,
-  /** cubic-bezier(0.2, 0, 0, 1): an Apple-like ease-out, quick to start with a long gentle settle. */
-  ease: [0.2, 0, 0, 1] as const,
+  /** cubic-bezier(0.23, 1, 0.32, 1): a strong ease-out, quick to start with a crisp settle. */
+  ease: [0.23, 1, 0.32, 1] as const,
 };
 
 export const text = StyleSheet.create({

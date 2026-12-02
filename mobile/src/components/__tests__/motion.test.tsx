@@ -3,11 +3,19 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { motion } from '@/theme';
 
-import { CountUp, ease, FadeIn, PressScale, Rise, Swap } from '../motion';
+import { ChartMask, CountUp, ease, FadeIn, impact, PressScale, Rise, Swap, warn } from '../motion';
 import { Button } from '../ui';
 
 const mockSelection = jest.fn(() => Promise.resolve());
-jest.mock('expo-haptics', () => ({ selectionAsync: () => mockSelection() }));
+const mockImpact = jest.fn((_style?: unknown) => Promise.resolve());
+const mockNotification = jest.fn((_type?: unknown) => Promise.resolve());
+jest.mock('expo-haptics', () => ({
+  selectionAsync: () => mockSelection(),
+  impactAsync: (style: unknown) => mockImpact(style),
+  notificationAsync: (type: unknown) => mockNotification(type),
+  ImpactFeedbackStyle: { Light: 'light', Medium: 'medium' },
+  NotificationFeedbackType: { Success: 'success', Warning: 'warning' },
+}));
 
 function opacityOf(r: ReactTestRenderer): number {
   const view = r.root.findByType(Animated.View);
@@ -258,4 +266,68 @@ it('treats a Reduce Motion setting not known yet as on: a press dims, nothing sh
   const button = r.root.findAll((n) => n.type !== PressScale && typeof n.props.onPressIn === 'function')[0];
   await act(async () => button.props.onPressIn({}));
   expect(spring).not.toHaveBeenCalled();
+});
+
+describe('tiered haptics and PressScale options', () => {
+  beforeEach(() => {
+    mockImpact.mockClear();
+    mockNotification.mockClear();
+    mockSelection.mockClear();
+  });
+
+  it('fires light/medium impact and warning notification without throwing when haptics fail', () => {
+    impact('light');
+    impact('medium');
+    warn();
+    expect(mockImpact).toHaveBeenNthCalledWith(1, 'light');
+    expect(mockImpact).toHaveBeenNthCalledWith(2, 'medium');
+    expect(mockNotification).toHaveBeenCalledWith('warning');
+
+    mockImpact.mockImplementationOnce(() => {
+      throw new Error('no haptics');
+    });
+    mockNotification.mockImplementationOnce(() => {
+      throw new Error('no haptics');
+    });
+    expect(() => impact('medium')).not.toThrow();
+    expect(() => warn()).not.toThrow();
+  });
+
+  it('uses custom press scale and custom haptic callback on PressScale', async () => {
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(false);
+    const spring = jest.spyOn(Animated, 'spring');
+    const customHaptic = jest.fn();
+    let r!: ReactTestRenderer;
+    await act(async () => {
+      r = track(
+        <PressScale accessibilityLabel="扣进" scale={0.94} onHaptic={customHaptic} onPress={() => {}}>
+          <Text>扣进</Text>
+        </PressScale>,
+      );
+    });
+    const button = r.root.findAll((n) => n.type !== PressScale && typeof n.props.onPressIn === 'function')[0];
+    await act(async () => button.props.onPressIn({}));
+    expect(spring).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 0.94, useNativeDriver: true }));
+    await act(async () => button.props.onPress());
+    expect(customHaptic).toHaveBeenCalledTimes(1);
+    expect(mockSelection).not.toHaveBeenCalled();
+  });
+});
+
+describe('ChartMask', () => {
+  it('reveals a chart left-to-right on the native driver and skips when Reduce Motion is on', async () => {
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(false);
+    const timing = jest.spyOn(Animated, 'timing');
+    await act(async () => {
+      track(<ChartMask color="#FFFFFF" active />);
+    });
+    expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 0, useNativeDriver: true, easing: ease }));
+
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+    let rReduced!: ReactTestRenderer;
+    await act(async () => {
+      rReduced = track(<ChartMask color="#FFFFFF" active />);
+    });
+    expect(rReduced.toJSON()).toBeNull();
+  });
 });

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 import Svg, { Circle, Line, Polyline } from 'react-native-svg';
 
+import { ChartMask } from '@/components/motion';
 import { tr } from '@/i18n';
 import { colors, fonts } from '@/theme';
 
@@ -62,6 +63,7 @@ export function TrendChart({
               <Circle key={i} cx={c.x} cy={c.y} r={showLabels ? 4 : i === coords.length - 1 ? 4.5 : 0} fill={showLabels ? colors.bg : color} stroke={color} strokeWidth={2} />
             ))}
           </Svg>
+          <ChartMask color={colors.surface} active={width > 0 && points.length > 0} />
           {showLabels &&
             coords.map((c, i) =>
               i % every === 0 || i === coords.length - 1 ? (

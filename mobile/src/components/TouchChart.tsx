@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 import Svg, { Circle, Line, Polyline } from 'react-native-svg';
 
+import { ChartMask } from '@/components/motion';
 import type { TouchPoint } from '@/domain/dunkSummary';
 import { APPROACH_TOUCH } from '@/domain/metrics';
 import { tr } from '@/i18n';
@@ -45,6 +46,7 @@ export function TouchChart({ approach, standing, line, height = 170 }: { approac
               <Circle key={`a${i}`} cx={x(p.at)} cy={y(p.value)} r={4.5} fill={color} />
             ))}
           </Svg>
+          <ChartMask color={colors.bg} active={width > 0 && all.length > 0} />
           <Text style={[styles.lineLabel, { top: y(line) - 18 }]}>{tr('扣篮线 {line}', { line })}</Text>
         </>
       )}

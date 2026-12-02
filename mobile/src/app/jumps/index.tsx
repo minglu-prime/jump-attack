@@ -107,8 +107,8 @@ function Row({ code, icon, color, name, hint, tag, onPress }: { code?: string; i
 
 const styles = StyleSheet.create({
   content: { padding: 20, paddingTop: 8, gap: 10 },
-  row: { backgroundColor: colors.surface, borderRadius: radius.row, height: 68, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 14 },
-  tallRow: { height: 76 },
+  row: { backgroundColor: colors.surface, borderRadius: radius.row, minHeight: 68, paddingHorizontal: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 14 },
+  tallRow: { minHeight: 76 },
   code: { width: 64, fontFamily: fonts.numericBold, fontSize: 26 },
   name: { color: colors.text, fontSize: 15, fontWeight: '500' },
   note: { paddingHorizontal: 4, paddingTop: 2 },

@@ -409,7 +409,7 @@ export default function Analyse() {
             {!camera && (
               <View style={styles.fpsRow}>
                 <Text style={styles.muted}>{tr('拍摄帧率{p}', { p: detectedFps ? tr('（视频 {detectedFps} fps）', { detectedFps }) : '' })}</Text>
-                <View style={{ flexDirection: 'row', gap: 6 }}>
+                <View style={styles.fpsChips}>
                   {fpsChoices.map((f) => (
                     <Chip key={f} label={String(f)} selected={f === fps} onPress={() => {
                         holdStart();
@@ -646,7 +646,8 @@ const styles = StyleSheet.create({
   badgeText: { color: '#FFFFFF', fontFamily: fonts.numeric, fontSize: 18 },
   badgeTime: { color: 'rgba(255,255,255,0.7)', fontFamily: fonts.numeric, fontSize: 12 },
   lead: { color: colors.textSoft, fontSize: 13, lineHeight: 19 },
-  fpsRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  fpsRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  fpsChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   muted: { color: colors.textMuted, fontSize: 12, lineHeight: 18 },
   warn: { color: colors.warn, fontSize: 12, lineHeight: 18 },
   card: { backgroundColor: colors.surface, borderRadius: radius.card, padding: 14, gap: 8 },
@@ -665,7 +666,7 @@ const styles = StyleSheet.create({
   keyChip: { flex: 1, flexDirection: 'row', justifyContent: 'space-between', borderWidth: 1.5, borderRadius: radius.chip, paddingHorizontal: 12, paddingVertical: 8 },
   keyName: { fontSize: 13, fontWeight: '700' },
   keyFrame: { color: colors.text, fontFamily: fonts.numeric, fontSize: 16 },
-  nudge: { width: 48, height: 38, borderRadius: 12, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center' },
+  nudge: { minWidth: 48, minHeight: 38, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 12, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center' },
   nudgeText: { color: colors.text, fontFamily: fonts.numeric, fontSize: 18 },
   verdict: { fontSize: 14, lineHeight: 20, fontWeight: '600' },
   footer: { paddingHorizontal: 16, paddingTop: 8, gap: 6 },

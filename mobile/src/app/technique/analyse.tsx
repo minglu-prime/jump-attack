@@ -350,7 +350,7 @@ export default function TechniqueAnalyse() {
             {!camera && (
               <View style={styles.fpsRow}>
                 <Text style={styles.muted}>{tr('拍摄帧率{p}', { p: detectedFps ? tr('（视频 {detectedFps} fps）', { detectedFps }) : '' })}</Text>
-                <View style={{ flexDirection: 'row', gap: 6 }}>
+                <View style={styles.fpsChips}>
                   {fpsChoices.map((f) => (
                     <Chip key={f} label={String(f)} selected={f === fps} onPress={() => setCaptureOverride(f)} />
                   ))}
@@ -485,9 +485,10 @@ const styles = StyleSheet.create({
   badge: { position: 'absolute', left: 10, top: 10, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, backgroundColor: 'rgba(23,19,14,0.8)', alignItems: 'center' },
   badgeText: { color: '#FFFFFF', fontFamily: fonts.numeric, fontSize: 16 },
   badgeTime: { color: 'rgba(255,255,255,0.7)', fontFamily: fonts.numeric, fontSize: 12 },
-  steps: { flexDirection: 'row', gap: 8 },
+  steps: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   lead: { color: colors.textSoft, fontSize: 13, lineHeight: 19 },
-  fpsRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  fpsRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  fpsChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   muted: { color: colors.textMuted, fontSize: 12, lineHeight: 18 },
   warn: { color: colors.warn, fontSize: 12, lineHeight: 18 },
   card: { backgroundColor: colors.surface, borderRadius: radius.card, padding: 14, gap: 10 },
