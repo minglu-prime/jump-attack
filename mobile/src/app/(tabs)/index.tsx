@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { DayStateRow } from '@/components/dunk';
 import { DunkSummary } from '@/components/DunkPanel';
+import { openDunkTest } from '@/components/dunkTests';
 import { Icon } from '@/components/Icon';
 import { nextLayout, PressScale, Rise, Turn } from '@/components/motion';
 import { ScoreScale } from '@/components/ScoreScale';
@@ -102,7 +103,10 @@ export default function Home() {
               <Card style={{ gap: 12 }}>
                 <Text style={text.heading}>{tr('还没有摸高记录')}</Text>
                 <Text style={text.muted}>{tr('可以先体验示例运动员：助跑摸高 318 cm，离扣篮线还差 2 cm，诊断和 4 周计划都已填好。')}</Text>
-                <Button label={tr('体验示例数据')} accessibilityLabel={tr('体验示例数据')} onPress={demo.enter} busy={demo.busy} />
+                <View style={styles.emptyActions}>
+                  <Button label={tr('测助跑摸高')} accessibilityLabel={tr('测助跑摸高')} onPress={() => openDunkTest('approach')} style={styles.emptyAction} />
+                  <Button label={tr('体验示例数据')} accessibilityLabel={tr('体验示例数据')} variant="secondary" onPress={demo.enter} busy={demo.busy} style={styles.emptyAction} />
+                </View>
               </Card>
             )}
             <Rise index={1}>
@@ -326,6 +330,8 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   content: { padding: 20, paddingTop: 12, gap: 24 },
   goal: { gap: 12 },
+  emptyActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  emptyAction: { flexGrow: 1, minWidth: 132 },
   todayHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   tag: { fontSize: 12, fontWeight: '700' },
   list: { gap: 10 },

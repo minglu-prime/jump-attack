@@ -2140,4 +2140,8 @@ export const de: Record<string, string> = {
   '峰值速度': 'Spitze',
   '行程': 'Weg',
   '速度损失': 'Verlust',
+  '当前帧': 'Aktuell',
+  '有冲突待处理': 'Konflikt',
+  '已开启': 'Aktiv',
+  '仅存本机': 'Nur lokal',
 };

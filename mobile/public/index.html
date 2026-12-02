@@ -3,15 +3,16 @@
   <head>
     <meta charset="utf-8" />
     <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
-    <!-- viewport-fit=cover lets safe-area insets work under the iPhone notch; maximum-scale stops iOS zooming into inputs. -->
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+    <!-- viewport-fit=cover lets safe-area insets work under the iPhone notch; 16px inputs prevent iOS auto-zoom without disabling pinch zoom. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#F1ECE2" />
     <title>%WEB_TITLE%</title>
     <!-- Added to the home screen, the site opens full screen like an app. -->
     <link rel="manifest" href="%BASE_URL%manifest.json" />
     <link rel="apple-touch-icon" href="%BASE_URL%icons/icon-180.png" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Jump Attack" />
     <script>
       // The local database (expo-sqlite on WebAssembly) needs SharedArrayBuffer, which browsers only allow
@@ -37,21 +38,36 @@
     </script>
     <!-- The `react-native-web` recommended style reset: https://necolas.github.io/react-native-web/docs/setup/#root-element -->
     <style id="expo-reset">
-      /* These styles make the body full-height */
+      /* Paper court ground from first paint (no dark flash on launch or SW reload), plus native touch baseline. */
       html,
       body {
         height: 100%;
-        background-color: #0f1115;
+        background-color: #F1ECE2;
+        overscroll-behavior: none;
+        -webkit-tap-highlight-color: transparent;
+        -webkit-text-size-adjust: 100%;
       }
       /* These styles disable body scrolling if you are using <ScrollView> */
       body {
         overflow: hidden;
       }
-      /* These styles make the root element full-height */
+      /* Track the visible viewport height on mobile browsers as the URL bar shows/hides. */
       #root {
         display: flex;
         height: 100%;
+        height: 100dvh;
         flex: 1;
+      }
+      button,
+      a,
+      [role="button"],
+      [role="checkbox"],
+      [role="radio"],
+      [role="tab"] {
+        touch-action: manipulation;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
       }
     </style>
   </head>

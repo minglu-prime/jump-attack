@@ -1,9 +1,10 @@
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Icon } from '@/components/Icon';
+import { tick, usePressScale } from '@/components/motion';
 import { Button, Card, LoadFailed, Loading } from '@/components/ui';
 import { newSessionId, type Athlete } from '@/db/repo';
 import { athleteName } from '@/domain/athletes';
@@ -163,6 +164,7 @@ function result(row: TestDayRow): string {
 }
 
 function Step({ n, row, current, onPress }: { n: number; row: TestDayRow; current: boolean; onPress: () => void }) {
+  const press = usePressScale(0.98);
   const done = row.trials > 0;
   const top3 = row.def.aggregate === 'top3' && row.trials > 1;
   const value = row.best != null ? `${decimal(row.best, row.def.decimals)} ${row.def.unit}`.trim() : '';
@@ -171,18 +173,25 @@ function Step({ n, row, current, onPress }: { n: number; row: TestDayRow; curren
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={tr('测 {name}', { name: row.def.name })}
-      onPress={onPress}
-      style={({ pressed }) => [styles.step, current && styles.current, pressed && { opacity: 0.75 }]}
+      pressRetentionOffset={12}
+      onPressIn={press.onPressIn}
+      onPressOut={press.onPressOut}
+      onPress={() => {
+        tick();
+        onPress();
+      }}
     >
-      <View style={[styles.badge, done && styles.badgeDone]}>
-        {done ? <Icon name="check" size={18} color={colors.onAccent} /> : <Text style={styles.badgeText}>{n}</Text>}
-      </View>
-      <View style={{ flex: 1, gap: 2 }}>
-        <Text style={styles.name}>{row.def.name}</Text>
-        <Text style={styles.hint}>{row.hint}</Text>
-        <Text style={[styles.status, done && { color: colors.good }]}>{status}</Text>
-      </View>
-      <Icon name="chevronRight" size={18} color={colors.textMuted} />
+      <Animated.View style={[styles.step, current && styles.current, press.style]}>
+        <View style={[styles.badge, done && styles.badgeDone]}>
+          {done ? <Icon name="check" size={18} color={colors.onAccent} /> : <Text style={styles.badgeText}>{n}</Text>}
+        </View>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={styles.name}>{row.def.name}</Text>
+          <Text style={styles.hint}>{row.hint}</Text>
+          <Text style={[styles.status, done && { color: colors.good }]}>{status}</Text>
+        </View>
+        <Icon name="chevronRight" size={18} color={colors.textMuted} />
+      </Animated.View>
     </Pressable>
   );
 }

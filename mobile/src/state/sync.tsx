@@ -181,3 +181,8 @@ export function useSync(): SyncContextValue {
   if (!ctx) throw new Error('useSync must be used inside SyncProvider');
   return ctx;
 }
+
+/** Optional read for screens that may be rendered in isolation without SyncProvider (e.g. unit tests). */
+export function useOptionalSync(): SyncContextValue | null {
+  return useContext(SyncContext);
+}
