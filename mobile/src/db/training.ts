@@ -2,7 +2,9 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 
 import type { Readiness } from '@/domain/assess';
 import type { ISODate } from '@/domain/dates';
+import { nextSwaps } from '@/domain/floor';
 import type { Adjustment, LoggedSet, PlanBlock, PlanSettings } from '@/domain/plan';
+import { tr } from '@/i18n';
 
 export type Plan = PlanSettings & { id: number; athleteId: number };
 
@@ -22,6 +24,8 @@ export type Workout = {
   /** How hard the whole session felt (0–10) and how long it took, once given. */
   sessionRpe?: number;
   durationMin?: number;
+  /** Planned exercise code → the alternate logged for this workout. */
+  swaps: Record<string, string>;
 };
 
 type PlanRow = { id: number; athlete_id: number; template_code: string; start_date: string; weekdays: string; deloads: string; blocks: string; goal_date?: string | null };
@@ -38,6 +42,7 @@ type WorkoutRow = {
   finished_at: string | null;
   session_rpe?: number | null;
   duration_min?: number | null;
+  swaps?: string | null;
 };
 
 const toPlan = (r: PlanRow): Plan => ({
@@ -50,6 +55,20 @@ const toPlan = (r: PlanRow): Plan => ({
   blocks: JSON.parse(r.blocks),
   ...(r.goal_date ? { goalDate: r.goal_date } : {}),
 });
+
+/** A bad or older swaps cell is no swap, so a workout still opens. */
+function parseSwaps(raw: string | null | undefined): Record<string, string> {
+  if (!raw) return {};
+  try {
+    const v = JSON.parse(raw) as unknown;
+    if (v == null || typeof v !== 'object' || Array.isArray(v)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, val] of Object.entries(v)) if (typeof val === 'string') out[k] = val;
+    return out;
+  } catch {
+    return {};
+  }
+}
 
 const toWorkout = (r: WorkoutRow): Workout => ({
   id: r.id,
@@ -64,6 +83,7 @@ const toWorkout = (r: WorkoutRow): Workout => ({
   finishedAt: r.finished_at,
   ...(r.session_rpe != null ? { sessionRpe: r.session_rpe } : {}),
   ...(r.duration_min != null ? { durationMin: r.duration_min } : {}),
+  swaps: parseSwaps(r.swaps),
 });
 
 export async function getActivePlan(db: SQLiteDatabase, athleteId: number): Promise<Plan | null> {
@@ -173,6 +193,51 @@ export async function logSet(db: SQLiteDatabase, workoutId: number, s: LoggedSet
 
 export async function unlogSet(db: SQLiteDatabase, workoutId: number, exerciseCode: string, setNo: number): Promise<void> {
   await db.runAsync('DELETE FROM set_log WHERE workout_id = ? AND exercise_code = ? AND set_no = ?', workoutId, exerciseCode, setNo);
+}
+
+export type LastPerformance = { load_kg: number | null; reps: number };
+
+/**
+ * Reps and weight of the latest logged set of each exercise, same order as `lastLoads` (later date, then
+ * later set, wins). A set with no weight is kept here so its reps still prefill; `lastLoads` skips it.
+ */
+export async function lastPerformed(db: SQLiteDatabase, athleteId: number): Promise<Record<string, LastPerformance>> {
+  const rows = await db.getAllAsync<{ exercise_code: string; load_kg: number | null; reps: number }>(
+    `SELECT s.exercise_code, s.load_kg, s.reps FROM set_log s
+     JOIN workout w ON w.id = s.workout_id JOIN plan p ON p.id = w.plan_id
+     WHERE p.athlete_id = ?
+     ORDER BY w.date, s.set_no, s.id`,
+    athleteId,
+  );
+  const out: Record<string, LastPerformance> = {};
+  for (const r of rows) out[r.exercise_code] = { load_kg: r.load_kg, reps: r.reps };
+  return out;
+}
+
+/**
+ * Points a planned exercise at its alternate and moves sets already logged onto that code, keeping
+ * set numbers, reps and weight. Refuses when the alternate already has sets, so two logs cannot merge.
+ */
+export async function applyExerciseSwap(
+  db: SQLiteDatabase,
+  workoutId: number,
+  origin: string,
+  fromCode: string,
+  toCode: string,
+): Promise<{ ok: true } | { ok: false; problem: string }> {
+  const row = await db.getFirstAsync<{ swaps: string | null }>('SELECT swaps FROM workout WHERE id = ?', workoutId);
+  if (!row) return { ok: false, problem: tr('这天没有安排训练') };
+  if (toCode !== fromCode) {
+    const clash = await db.getFirstAsync('SELECT 1 AS x FROM set_log WHERE workout_id = ? AND exercise_code = ?', workoutId, toCode);
+    if (clash) return { ok: false, problem: tr('这个备选今天已经在练') };
+  }
+  await db.withTransactionAsync(async () => {
+    if (toCode !== fromCode) {
+      await db.runAsync('UPDATE set_log SET exercise_code = ? WHERE workout_id = ? AND exercise_code = ?', toCode, workoutId, fromCode);
+    }
+    await db.runAsync('UPDATE workout SET swaps = ? WHERE id = ?', JSON.stringify(nextSwaps(parseSwaps(row.swaps), origin, toCode)), workoutId);
+  });
+  return { ok: true };
 }
 
 /** The weight last used for each exercise across the athlete's workouts, to prefill the next session. */

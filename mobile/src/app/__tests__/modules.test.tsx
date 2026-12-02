@@ -30,7 +30,8 @@ let mockParams: Record<string, string> = {};
 jest.mock('expo-sqlite', () => ({ useSQLiteContext: () => mockDb }));
 const mockAthlete = { current: { id: 1, name: '我自己' } };
 jest.mock('@/state/athlete', () => ({ useAthlete: () => mockAthlete }));
-jest.mock('expo-haptics', () => ({ selectionAsync: jest.fn() }));
+jest.mock('expo-haptics', () => ({ selectionAsync: jest.fn(), notificationAsync: jest.fn(), impactAsync: jest.fn(), NotificationFeedbackType: { Success: 'success' }, ImpactFeedbackStyle: { Heavy: 'heavy' } }));
+jest.mock('expo-keep-awake', () => ({ useKeepAwake: jest.fn() }));
 jest.mock('expo-sensors', () => ({ Accelerometer: { isAvailableAsync: async () => false, setUpdateInterval: jest.fn(), addListener: jest.fn() } }));
 let mockClipboard = '';
 jest.mock('expo-clipboard', () => ({ getStringAsync: async () => mockClipboard, setStringAsync: async (t: string) => void (mockClipboard = t) }));
@@ -88,14 +89,30 @@ async function press(root: ReactTestInstance, label: string) {
   await act(async () => {});
 }
 
+const mounted: ReactTestRenderer[] = [];
+
 async function render(el: React.ReactElement): Promise<ReactTestRenderer> {
   let r!: ReactTestRenderer;
   await act(async () => {
     r = create(el);
   });
   await act(async () => {});
+  mounted.push(r);
   return r;
 }
+
+afterEach(() => {
+  while (mounted.length) {
+    const r = mounted.pop()!;
+    act(() => {
+      try {
+        r.unmount();
+      } catch {
+        // Already left the screen.
+      }
+    });
+  }
+});
 
 beforeAll(async () => {
   await migrate(mockDb);

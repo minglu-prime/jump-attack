@@ -1,3 +1,5 @@
+import * as Haptics from 'expo-haptics';
+import { useKeepAwake } from 'expo-keep-awake';
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
@@ -5,16 +7,17 @@ import { AccessibilityInfo, Alert, Animated, Pressable, ScrollView, StyleSheet, 
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Icon } from '@/components/Icon';
-import { cheer, FadeIn, impact, nextLayout, PressScale, Swap, tick, usePressScale, useReduceMotion, warn } from '@/components/motion';
+import { cheer, ease, FadeIn, impact, nextLayout, PressScale, Swap, tick, usePressScale, useReduceMotion, warn } from '@/components/motion';
 import { ScoreScale } from '@/components/ScoreScale';
 import { AdjustmentNote } from '@/components/training';
 import { Button, Card, Empty, LoadFailed, Loading } from '@/components/ui';
 import { listPain, listTestJumps, setPain } from '@/db/pain';
-import { finishWorkout, getWorkout, lastLoads, listSets, logSet, setSessionLoad, unlogSet, type Workout } from '@/db/training';
+import { applyExerciseSwap, finishWorkout, getWorkout, lastLoads, lastPerformed, listSets, logSet, setSessionLoad, unlogSet, type LastPerformance, type Workout } from '@/db/training';
 import { addVbtSet, listVbtSets } from '@/db/vbt';
 import { shortDate, toISODate } from '@/domain/dates';
 import { demoFor } from '@/domain/demos';
 import { parseNumber } from '@/domain/entry';
+import { adjustmentBadge, BACKUPS, canSwap, formatClock, lastPrefill, loadFamily, originCode, restRemaining, restSeconds, UNDO_MS, withSwaps } from '@/domain/floor';
 import { sessionLoad, workoutMinutes } from '@/domain/load';
 import { jumpVolumeNote, kneeStatus, PAIN_HINT, PAIN_LIMIT } from '@/domain/pain';
 import { formatPrescription, formatRpe, isLoaded, personalNote, planDay, setProblem, summarizeWorkout, type LoggedSet, type PersonalNumbers, type Prescription } from '@/domain/plan';
@@ -31,6 +34,8 @@ type Loaded =
       workout: Workout;
       sets: LoggedSet[];
       loads: Record<string, number>;
+      /** Latest reps and weight per exercise, including sets logged with no weight. */
+      performed: Record<string, LastPerformance>;
       suggested: Record<string, LoadSuggestion>;
       day: Day & DayReading;
       /** Usual warm-up load per VBT lift. */
@@ -53,6 +58,20 @@ export default function WorkoutScreen() {
   const [error, setError] = useState<string | null>(null);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const reduce = useReduceMotion();
+  const [undo, setUndo] = useState<LoggedSet | null>(null);
+  const [rest, setRest] = useState<{ id: number; seconds: number } | null>(null);
+  const restSeq = useRef(0);
+  const startRest = useCallback((p: Pick<Prescription, 'code' | 'kind'>) => {
+    restSeq.current += 1;
+    setRest({ id: restSeq.current, seconds: restSeconds(p) });
+  }, []);
+  const closeRest = useCallback(() => setRest(null), []);
+  // The bar leaves on its own. Deleting another set replaces it and starts the five seconds again.
+  useEffect(() => {
+    if (!undo) return;
+    const id = setTimeout(() => setUndo(null), UNDO_MS);
+    return () => clearTimeout(id);
+  }, [undo]);
 
   const reload = useCallback(async () => {
     if (!current) return;
@@ -63,19 +82,22 @@ export default function WorkoutScreen() {
     const planned = planDay(data.template, data.plan, date);
     const painEntries = await listPain(db, current.id);
     const knee = kneeStatus(painEntries, date);
-    const items = planned ? sessionFor(planned, workout, null, knee?.light).session.items : [];
+    const swapped = planned ? withSwaps(sessionFor(planned, workout, null, knee?.light).session.items, workout.swaps) : [];
+    // Smith squats use the back squat's 1RM. The displayed code stays on the card.
+    const items = swapped.map((p) => (loadFamily(p.code) === p.code ? p : { ...p, code: loadFamily(p.code) }));
     const day = await loadDay(db, data.plan, date, workout);
     const lifts = [...new Set(items.map((p) => LOAD_FROM_VBT[p.code]).filter((l): l is string => l != null))];
-    const [sets, loads, suggested, warmups, personal, testJumps] = await Promise.all([
+    const [sets, loads, performed, suggested, warmups, personal, testJumps] = await Promise.all([
       listSets(db, workout.id),
       lastLoads(db, current.id),
+      lastPerformed(db, current.id),
       loadSuggestions(db, current.id, items, date, day),
       Promise.all(lifts.map(async (l) => [l, usualWarmupLoad(await listVbtSets(db, current.id, l), date)] as const)),
       loadPersonalNumbers(db, current.id, date),
       listTestJumps(db, current.id, date),
     ]);
     const pain = painEntries.find((e) => e.date === date && e.kind === 'session')?.score ?? null;
-    setLoaded({ data, workout, sets, loads, suggested, day, warmupKg: Object.fromEntries(warmups), personal, knee, pain, testJumps });
+    setLoaded({ data, workout, sets, loads, performed, suggested, day, warmupKg: Object.fromEntries(warmups), personal, knee, pain, testJumps });
   }, [db, current, date]);
 
   const open = useCallback(() => {
@@ -109,22 +131,23 @@ export default function WorkoutScreen() {
     );
   }
 
-  const { workout, sets, loads, suggested, day, warmupKg, personal, knee, pain, testJumps } = loaded;
+  const { workout, sets, loads, performed, suggested, day, warmupKg, personal, knee, pain, testJumps } = loaded;
   // A session made up (or logged) on a later day than planned.
   const startedOn = toISODate(new Date(workout.startedAt));
-  const { session } = sessionFor(planned, workout, null, knee?.light);
+  const plannedSession = sessionFor(planned, workout, null, knee?.light);
+  const session = { ...plannedSession.session, items: withSwaps(plannedSession.session.items, workout.swaps) };
+  const adjustments = plannedSession.adjustments;
   const summary = summarizeWorkout(session, sets);
   const volume = jumpVolumeNote(summary.jumps + testJumps);
   const done = workout.finishedAt != null;
   const logged = (code: string, n: number) => sets.find((s) => s.exercise_code === code && s.set_no === n);
   const allowance = allowanceText(day.state, day.block);
-  // Without a VBT estimate the weight lifted last time is eased instead.
-  const fromLast = (code: string) => (loads[code] != null ? setTarget(loads[code], null, day.state, day.block) : null);
 
   async function toggle(p: Prescription, setNo: number, entry: LoggedSet | null) {
     if (entry) {
       impact('light');
       await logSet(db, workout.id, entry);
+      startRest(p);
     } else {
       tick();
       await unlogSet(db, workout.id, p.code, setNo);
@@ -136,7 +159,7 @@ export default function WorkoutScreen() {
     const v = entry?.mean_velocity;
     if (v == null) return;
     const others = sets.filter((s) => s.exercise_code === p.code && s.set_no !== setNo && s.mean_velocity != null).map((s) => s.mean_velocity!);
-    const check = checkSet(v, suggested[p.code]?.minV ?? null, others.length ? Math.max(...others) : null);
+    const check = checkSet(v, suggested[loadFamily(p.code)]?.minV ?? null, others.length ? Math.max(...others) : null);
     if (check.stop) {
       warn();
       AccessibilityInfo.announceForAccessibility([tr('今天到这里为止'), tr('{why}。{name}剩下的组今天不做了，硬练只会积累疲劳。', { why: check.why, name: p.name })].join(' '));
@@ -149,7 +172,54 @@ export default function WorkoutScreen() {
     const last = timed.at(-1);
     if (!last) return null;
     const others = timed.filter((s) => s !== last).map((s) => s.mean_velocity!);
-    return checkSet(last.mean_velocity!, suggested[p.code]?.minV ?? null, others.length ? Math.max(...others) : null).why;
+    return checkSet(last.mean_velocity!, suggested[loadFamily(p.code)]?.minV ?? null, others.length ? Math.max(...others) : null).why;
+  }
+
+  async function duplicate(p: Prescription, entry: LoggedSet) {
+    const maxNo = Math.max(p.sets, ...sets.filter((s) => s.exercise_code === p.code).map((s) => s.set_no));
+    await logSet(db, workout.id, {
+      exercise_code: p.code,
+      set_no: maxNo + 1,
+      reps: entry.reps,
+      load_kg: entry.load_kg,
+      rpe: entry.rpe,
+      mean_velocity: entry.mean_velocity ?? null,
+    });
+    Haptics.selectionAsync();
+    startRest(p);
+    nextLayout();
+    await reload();
+  }
+
+  async function removeSet(entry: LoggedSet) {
+    await unlogSet(db, workout.id, entry.exercise_code, entry.set_no);
+    setUndo(entry);
+    Haptics.selectionAsync();
+    nextLayout();
+    await reload();
+  }
+
+  async function restore() {
+    if (!undo) return;
+    const set = undo;
+    setUndo(null);
+    await logSet(db, workout.id, set);
+    Haptics.selectionAsync();
+    nextLayout();
+    await reload();
+  }
+
+  async function swap(p: Prescription) {
+    const alt = BACKUPS[p.code];
+    if (!alt) return;
+    const result = await applyExerciseSwap(db, workout.id, originCode(workout.swaps, p.code), p.code, alt.code);
+    if (!result.ok) {
+      Alert.alert(result.problem);
+      return;
+    }
+    Haptics.selectionAsync();
+    nextLayout();
+    await reload();
   }
 
   async function logWarmup(lift: string, kg: number, v: number) {
@@ -169,6 +239,8 @@ export default function WorkoutScreen() {
     const go = async () => {
       setFinishing(true);
       try {
+        setRest(null);
+        setUndo(null);
         await finishWorkout(db, workout.id);
         cheer();
         // The summary opens at the top and the footer turns into 返回: both ease in rather than jump.
@@ -237,34 +309,69 @@ export default function WorkoutScreen() {
           </View>
         )}
 
-        {session.items.map((p) => (
+        {session.items.map((p) => {
+          const family = loadFamily(p.code);
+          const lift = LOAD_FROM_VBT[family];
+          const last = lastPrefill(p.code, performed, loads);
+          // VBT / 1RM first, then last time's weight eased for the day. Reps have no 1RM path.
+          const eased = last.loadKg != null ? setTarget(last.loadKg, null, day.state, day.block) : null;
+          const suggestion = suggested[family];
+          const origin = originCode(workout.swaps, p.code);
+          const adj = adjustments.find((a) => a.code === p.code || a.code === origin);
+          const badge = adjustmentBadge({
+            change: adj?.change ?? null,
+            cause: adj?.cause,
+            reason: workout.reason,
+            kneeReasons: knee?.reasons ?? [],
+            eased: (suggestion?.loadFactor ?? eased?.loadFactor ?? 1) < 1,
+            stateLabel: STATE_LABEL[day.state],
+          });
+          const alt = BACKUPS[p.code];
+          const loggedNos = sets.filter((s) => s.exercise_code === p.code).map((s) => s.set_no);
+          const nos = [...Array.from({ length: p.sets }, (_, i) => i + 1), ...loggedNos.filter((n) => n > p.sets).sort((a, b) => a - b)];
+          return (
           <Card key={p.code} style={{ gap: 8 }}>
             <View style={styles.exHead}>
               <Text style={text.section}>{p.name}</Text>
               <Text style={styles.dose}>{formatPrescription(p)}</Text>
+              {badge ? (
+                <Text style={styles.badge} numberOfLines={1} accessibilityLabel={badge}>
+                  {badge}
+                </Text>
+              ) : null}
             </View>
             {demoFor(p.code) && (
               <Pressable accessibilityRole="link" accessibilityLabel={tr('{name}怎么做', { name: p.name })} hitSlop={8} onPress={() => router.push({ pathname: '/exercise/[code]', params: { code: p.code } })}>
                 <Text style={styles.demoLink}>{tr('怎么做 ›')}</Text>
               </Pressable>
             )}
+            {!done && canSwap(session.items, p.code) && alt && (
+              <Pressable accessibilityRole="button" accessibilityLabel={tr('换成{name}', { name: alt.name })} hitSlop={8} onPress={() => swap(p)}>
+                <Text style={styles.demoLink}>{tr('换成{name}', { name: alt.name })}</Text>
+              </Pressable>
+            )}
+            {!done && (
+              <Pressable accessibilityRole="button" accessibilityLabel={tr('开始{name}的休息', { name: p.name })} hitSlop={8} onPress={() => startRest(p)} style={styles.textBtn}>
+                <Text style={styles.textBtnLabel}>{tr('休息')}</Text>
+              </Pressable>
+            )}
             {p.cue ? <Text style={text.caption}>{p.cue}</Text> : null}
             {personalNote(p.code, personal) && <Text style={styles.suggest}>{personalNote(p.code, personal)}</Text>}
-            {suggested[p.code] && <SuggestionLine p={p} s={suggested[p.code]} />}
-            {!suggested[p.code] && isLoaded(p) && (fromLast(p.code)?.loadFactor ?? 1) < 1 && (
-              <Text style={styles.suggest}>{tr('上次 {loads} kg，今天状态{STATE_LABEL}，建议 {kg} kg', { loads: loads[p.code], STATE_LABEL: STATE_LABEL[day.state], kg: fromLast(p.code)!.kg })}</Text>
+            {suggestion && <SuggestionLine p={p} s={suggestion} />}
+            {!suggestion && isLoaded(p) && (eased?.loadFactor ?? 1) < 1 && (
+              <Text style={styles.suggest}>{tr('上次 {loads} kg，今天状态{STATE_LABEL}，建议 {kg} kg', { loads: last.loadKg, STATE_LABEL: STATE_LABEL[day.state], kg: eased!.kg })}</Text>
             )}
-            {LOAD_FROM_VBT[p.code] && !done && (
+            {lift && !done && (
               <WarmupRow
-                usualKg={warmupKg[LOAD_FROM_VBT[p.code]] ?? null}
+                usualKg={warmupKg[lift] ?? null}
                 reading={day.warmup}
-                onLog={(kg, v) => logWarmup(LOAD_FROM_VBT[p.code], kg, v)}
+                onLog={(kg, v) => logWarmup(lift, kg, v)}
                 onFilm={(kg) =>
                   router.push({
                     pathname: '/vbt/track',
                     params: {
-                      lift: LOAD_FROM_VBT[p.code],
-                      session: `warmup-${workout.id}-${LOAD_FROM_VBT[p.code]}`,
+                      lift,
+                      session: `warmup-${workout.id}-${lift}`,
                       load: String(kg),
                       warmup: '1',
                     },
@@ -272,11 +379,12 @@ export default function WorkoutScreen() {
                 }
               />
             )}
-            {Array.from({ length: p.sets }, (_, i) => {
-              const n = i + 1;
+            {nos.map((n) => {
               const entry = logged(p.code, n);
+              const prev = logged(p.code, n - 1);
               // This workout's previous set, then the VBT-based weight, then what was lifted last time (eased for the day).
-              const prevKg = logged(p.code, n - 1)?.load_kg ?? suggested[p.code]?.kg ?? fromLast(p.code)?.kg ?? null;
+              const prevKg = prev?.load_kg ?? suggestion?.kg ?? eased?.kg ?? null;
+              const suggestedReps = prev?.reps ?? last.reps ?? p.reps;
               return (
                 <SetRow
                   key={n}
@@ -284,18 +392,21 @@ export default function WorkoutScreen() {
                   setNo={n}
                   entry={entry}
                   suggestedKg={prevKg}
-                  minV={suggested[p.code]?.minV ?? null}
-                  tracksVelocity={LOAD_FROM_VBT[p.code] != null}
+                  suggestedReps={suggestedReps}
+                  minV={suggestion?.minV ?? null}
+                  tracksVelocity={lift != null}
                   locked={done}
                   onToggle={(e) => toggle(p, n, e)}
+                  onDuplicate={entry && !done ? () => duplicate(p, entry) : undefined}
+                  onDelete={entry && !done ? () => removeSet(entry) : undefined}
                   onFilm={
-                    LOAD_FROM_VBT[p.code]
+                    lift
                       ? (kg) =>
                           router.push({
                             pathname: '/vbt/track',
                             params: {
-                              lift: LOAD_FROM_VBT[p.code],
-                              session: `workout-${workout.id}-${LOAD_FROM_VBT[p.code]}`,
+                              lift,
+                              session: `workout-${workout.id}-${lift}`,
                               load: String(kg),
                               workoutId: String(workout.id),
                               exerciseCode: p.code,
@@ -317,8 +428,18 @@ export default function WorkoutScreen() {
               </FadeIn>
             )}
           </Card>
-        ))}
+          );
+        })}
       </ScrollView>
+      {rest && <RestOverlay key={rest.id} seconds={rest.seconds} reduce={reduce} onClose={closeRest} />}
+      {undo && (
+        <View style={styles.undoBar}>
+          <Text style={styles.undoText}>{tr('已删除第 {setNo} 组', { setNo: undo.set_no })}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={tr('撤销删除')} hitSlop={8} onPress={restore} style={styles.textBtn}>
+            <Text style={styles.undoBtn}>{tr('撤销')}</Text>
+          </Pressable>
+        </View>
+      )}
       <View style={styles.footer}>
         {done ? <Button label={tr('返回训练页')} variant="secondary" onPress={() => router.back()} /> : <Button label={tr('完成训练')} onPress={finish} busy={finishing} />}
       </View>
@@ -394,10 +515,13 @@ function SetRow({
   setNo,
   entry,
   suggestedKg,
+  suggestedReps,
   minV,
   tracksVelocity,
   locked,
   onToggle,
+  onDuplicate,
+  onDelete,
   onFilm,
   onReplay,
 }: {
@@ -405,11 +529,15 @@ function SetRow({
   setNo: number;
   entry: LoggedSet | undefined;
   suggestedKg: number | null;
+  /** Last session's reps, or the prescription when there is no history. */
+  suggestedReps: number;
   /** Today's pass line for the set's bar speed. */
   minV: number | null;
   tracksVelocity: boolean;
   locked: boolean;
   onToggle: (e: LoggedSet | null) => void;
+  onDuplicate?: () => void;
+  onDelete?: () => void;
   onFilm?: (kg: number) => void;
   onReplay?: () => void;
 }) {
@@ -436,7 +564,7 @@ function SetRow({
 
   function press() {
     if (checked) return onToggle(null);
-    const r = num(reps) ?? p.reps;
+    const r = num(reps) ?? suggestedReps;
     const load = loaded ? (num(kg) ?? suggestedKg) : null;
     const velocity = tracksVelocity ? num(v) : null;
     const rpeLogged = num(rpe) ?? p.rpe ?? null;
@@ -460,7 +588,7 @@ function SetRow({
       <Text style={styles.setNo}>{setNo}</Text>
       {/* Up to four fields: on a phone they wrap onto a second line, so the tick never leaves the screen. */}
       <View style={styles.fields}>
-        <Field value={reps} onChange={setReps} placeholder={String(p.reps)} unit={p.perSide ? tr('次/侧') : tr('次')} editable={!checked && !locked} />
+        <Field value={reps} onChange={setReps} placeholder={String(suggestedReps)} unit={p.perSide ? tr('次/侧') : tr('次')} editable={!checked && !locked} />
         {loaded && <Field value={kg} onChange={setKg} placeholder={suggestedKg != null ? String(suggestedKg) : '—'} unit="kg" editable={!checked && !locked} decimal />}
         {p.rpe != null && <Field value={rpe} onChange={setRpe} placeholder={formatRpe(p.rpe)} unit="RPE" editable={!checked && !locked} decimal />}
         {tracksVelocity && <Field value={v} onChange={setV} placeholder={minV != null ? decimal(minV, 2) : '—'} unit="m/s" editable={!checked && !locked} decimal />}
@@ -491,6 +619,76 @@ function SetRow({
             <Icon name="check" size={18} strokeWidth={3} color={checked ? colors.onAccent : colors.textFaint} />
           </Swap>
         </Animated.View>
+      </Pressable>
+      {onDuplicate && (
+        <Pressable accessibilityRole="button" accessibilityLabel={tr('复制 {name} 第 {setNo} 组', { name: p.name, setNo })} hitSlop={8} onPress={onDuplicate} style={styles.textBtn}>
+          <Text style={styles.textBtnLabel}>{tr('复制')}</Text>
+        </Pressable>
+      )}
+      {onDelete && (
+        <Pressable accessibilityRole="button" accessibilityLabel={tr('删除 {name} 第 {setNo} 组', { name: p.name, setNo })} hitSlop={8} onPress={onDelete} style={styles.textBtn}>
+          <Text style={[styles.textBtnLabel, { color: colors.record }]}>{tr('删除')}</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
+/** Counts down a rest, holds the screen awake, then flashes. Less motion skips the fade and still shows the flash. */
+function RestOverlay({ seconds, reduce, onClose }: { seconds: number; reduce: boolean | null; onClose: () => void }) {
+  useKeepAwake('workout-rest');
+  const [endsAt] = useState(() => Date.now() + seconds * 1000);
+  const [now, setNow] = useState(() => Date.now());
+  const [phase, setPhase] = useState<'run' | 'flash'>('run');
+  const [opacity] = useState(() => new Animated.Value(1));
+  const ended = useRef(false);
+  const left = restRemaining(endsAt, now);
+
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    if (phase !== 'run' || left > 0 || ended.current) return;
+    ended.current = true;
+    setPhase('flash');
+    // A loud room: the buzz has to carry when the flash is easy to miss at the edge of the eye.
+    void Promise.resolve(Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)).catch(() => {});
+    void Promise.resolve(Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy)).catch(() => {});
+    AccessibilityInfo.announceForAccessibility(tr('休息结束'));
+  }, [phase, left]);
+
+  useEffect(() => {
+    if (phase !== 'flash') return;
+    if (reduce === false) {
+      opacity.setValue(0);
+      Animated.sequence([
+        Animated.timing(opacity, { toValue: 1, duration: 80, easing: ease, useNativeDriver: true }),
+        Animated.delay(420),
+        Animated.timing(opacity, { toValue: 0, duration: 200, easing: ease, useNativeDriver: true }),
+      ]).start();
+    }
+    const id = setTimeout(onClose, 700);
+    return () => clearTimeout(id);
+  }, [phase, reduce, onClose, opacity]);
+
+  if (phase === 'flash') {
+    return (
+      <Animated.View style={[styles.flash, reduce === false && { opacity }]} accessibilityLabel={tr('休息结束')} accessibilityLiveRegion="assertive">
+        <Text style={styles.flashText}>{tr('休息结束')}</Text>
+      </Animated.View>
+    );
+  }
+
+  const clock = formatClock(left);
+  return (
+    <View style={styles.restBar}>
+      <Text style={styles.restTime} accessibilityLabel={tr('休息 {clock}', { clock })}>
+        {tr('休息')} {clock}
+      </Text>
+      <Pressable accessibilityRole="button" accessibilityLabel={tr('跳过休息')} hitSlop={8} onPress={onClose}>
+        <Text style={styles.restSkip}>{tr('跳过休息')}</Text>
       </Pressable>
     </View>
   );
@@ -598,9 +796,10 @@ const styles = StyleSheet.create({
   minutesInput: { width: 72, height: 40, borderRadius: 10, backgroundColor: colors.surfaceRaised, color: colors.text, fontFamily: fonts.numeric, fontSize: 18, textAlign: 'center' },
   screen: { flex: 1, backgroundColor: colors.bg },
   content: { padding: 16, gap: 12 },
-  exHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 },
+  exHead: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 },
   dose: { color: colors.accent, fontFamily: fonts.numeric, fontSize: 16 },
-  demoLink: { color: colors.accent, fontSize: 13 },
+  badge: { flexGrow: 1, flexShrink: 1, color: colors.warn, fontSize: 12, fontWeight: '700' },
+  demoLink: { color: colors.accent, fontSize: 13, fontWeight: '700' },
   suggest: { color: colors.warn, fontSize: 12 },
   dayNote: { borderRadius: radius.row, borderWidth: 1, borderColor: colors.border, padding: 12, gap: 4 },
   dayTitle: { color: colors.text, fontSize: 13, fontWeight: '700' },
@@ -609,7 +808,9 @@ const styles = StyleSheet.create({
   setRowBelow: { borderWidth: 1, borderColor: colors.warn },
   stop: { borderRadius: radius.row, borderWidth: 1, borderColor: colors.warn, padding: 12, gap: 4 },
   stopTitle: { color: colors.warn, fontSize: 13, fontWeight: '700' },
-  setRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, paddingHorizontal: 8, borderRadius: 12 },
+  setRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10, paddingVertical: 8, paddingHorizontal: 8, borderRadius: 12 },
+  textBtn: { minHeight: 40, paddingHorizontal: 10, borderRadius: 10, backgroundColor: colors.surfaceRaised, alignItems: 'center', justifyContent: 'center' },
+  textBtnLabel: { color: colors.text, fontSize: 13, fontWeight: '700' },
   setRowDone: { backgroundColor: colors.accentTile },
   setNo: { width: 18, color: colors.textMuted, fontFamily: fonts.numeric, fontSize: 16, textAlign: 'center', fontVariant: ['tabular-nums'] },
   fields: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 10, rowGap: 6 },
@@ -623,4 +824,13 @@ const styles = StyleSheet.create({
   stats: { flexDirection: 'row', gap: 8 },
   statValue: { color: colors.text, fontFamily: fonts.numericBold, fontSize: 26 },
   footer: { paddingHorizontal: 16, paddingTop: 8 },
+  undoBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginHorizontal: 16, marginBottom: 8, paddingHorizontal: 14, paddingVertical: 10, borderRadius: radius.row, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, gap: 12 },
+  undoText: { flex: 1, color: colors.text, fontSize: 15, fontWeight: '700' },
+  undoBtn: { color: colors.accent, fontSize: 16, fontWeight: '700' },
+  restBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginHorizontal: 16, marginBottom: 8, paddingHorizontal: 14, paddingVertical: 12, borderRadius: radius.row, backgroundColor: colors.text, gap: 12 },
+  restTime: { color: colors.bg, fontFamily: fonts.numeric, fontSize: 28 },
+  restSkip: { color: colors.bg, fontSize: 16, fontWeight: '700' },
+  // Near-black on the paper ground, paper text on it: readable across a gym when the rest ends.
+  flash: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.text, alignItems: 'center', justifyContent: 'center', zIndex: 30 },
+  flashText: { color: colors.bg, fontSize: 42, fontWeight: '800' },
 });

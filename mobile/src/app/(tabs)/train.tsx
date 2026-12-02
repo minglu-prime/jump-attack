@@ -8,6 +8,7 @@ import { BlockReason, blockLabel, RetestCard, SuggestionCard } from '@/component
 import { Icon } from '@/components/Icon';
 import { AdjustmentNote, SessionItems, WeekStrip, type DayStatus } from '@/components/training';
 import { FadeIn, Swap } from '@/components/motion';
+import { useTabTopEdges } from '@/components/DemoBanner';
 import { Button, Card, LoadFailed, Loading } from '@/components/ui';
 import { newSessionId } from '@/db/repo';
 import { listPain } from '@/db/pain';
@@ -33,6 +34,7 @@ type Loaded = { data: TrainingData | null; readiness: DayReadiness & { streak: n
 export default function Train() {
   const db = useSQLiteContext();
   const { current } = useAthlete();
+  const topEdges = useTabTopEdges();
   const today = todayISO();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [selected, setSelected] = useState<ISODate>(today);
@@ -81,7 +83,7 @@ export default function Train() {
   const { data, readiness, advice, pain, loads } = loaded;
 
   return (
-    <SafeAreaView style={styles.screen} edges={['top']}>
+    <SafeAreaView style={styles.screen} edges={topEdges}>
       {/* Loading gives way to the page by fading, not by a hard cut. */}
       <FadeIn style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={styles.content}>

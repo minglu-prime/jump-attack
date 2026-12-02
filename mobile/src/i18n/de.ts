@@ -2,6 +2,9 @@
 export const de: Record<string, string> = {
   // app/(tabs)/_layout.tsx
   '首页': 'Start',
+  '示例数据，不会同步到云端': 'Beispieldaten, werden nie in die Cloud synchronisiert',
+  '退出示例': 'Demo beenden',
+  '没能打开示例数据': 'Beispieldaten ließen sich nicht öffnen',
   '训练': 'Training',
   '历史': 'Verlauf',
   '我的': 'Ich',
@@ -51,6 +54,9 @@ export const de: Record<string, string> = {
   '{rimCm} cm {BALL_NAME}：最近 {total} 次扣进 {made} 次': '{rimCm} cm, {BALL_NAME}: {made} von den letzten {total} verwandelt',
   '去篮下试扣，每试一次点一下': 'Probier am Korb zu dunken und tippe nach jedem Versuch',
   '即将上线': 'Bald verfügbar',
+  '还没有摸高记录': 'Noch keine Reichhöhe',
+  '可以先体验示例运动员：助跑摸高 318 cm，离扣篮线还差 2 cm，诊断和 4 周计划都已填好。': 'Du kannst mit dem Beispielathleten anfangen: 318 cm Anlauf-Reichhöhe, 2 cm unter der Dunk-Linie, Diagnose und 4-Wochen-Plan sind schon ausgefüllt.',
+  '体验示例数据': 'Beispieldaten ansehen',
 
   // app/(tabs)/me.tsx
   '数据备份与同步': 'Sicherung und Synchronisierung',
@@ -70,6 +76,12 @@ export const de: Record<string, string> = {
   '导出 {name} 的数据': 'Daten von {name} exportieren',
   '导入运动员': 'Athlet importieren',
   '一台手机可以记好几个人，测之前先点选是谁。导出的文件只含这个人的数据，可以发给本人导入到他自己的手机；云端同步备份的是这台手机上的所有人。': 'Ein Handy kann mehrere Personen führen: Tippe vor dem Testen an, wer es ist. Eine exportierte Datei enthält nur die Daten dieser Person und kann ihr geschickt werden, um sie auf dem eigenen Handy zu importieren; die Cloud-Synchronisierung sichert alle auf diesem Handy.',
+  '示例运动员只留在这台设备上，不会进备份，也不会同步到云端。': 'Der Beispielathlet bleibt nur auf diesem Gerät. Er kommt nicht in Sicherungen und wird nie in die Cloud synchronisiert.',
+  '示例': 'Beispiel',
+  '清除示例数据': 'Beispieldaten entfernen',
+  '清除示例运动员？': 'Beispielathleten entfernen?',
+  '示例运动员和里面的测试、训练会从这台设备删掉。你自己的记录不动。': 'Der Beispielathlet und die mitgelieferten Tests und Trainingseinheiten werden von diesem Gerät gelöscht. Deine eigenen Einträge bleiben.',
+  '清除': 'Entfernen',
   '档案': 'Profil',
   '名字': 'Name',
   '体重（kg）': 'Körpergewicht (kg)',
@@ -935,6 +947,26 @@ export const de: Record<string, string> = {
   '训练时长（分钟）': 'Trainingsdauer (Minuten)',
   '分钟': 'Min.',
   '这节负荷 {load}（RPE × 分钟）': 'Belastung der Einheit {load} (RPE × Minuten)',
+  '复制': 'Duplizieren',
+  '复制 {name} 第 {setNo} 组': '{name}, Satz {setNo} duplizieren',
+  '删除 {name} 第 {setNo} 组': '{name}, Satz {setNo} löschen',
+  '已删除第 {setNo} 组': 'Satz {setNo} gelöscht',
+  '撤销删除': 'Löschen rückgängig machen',
+  '换成{name}': 'Wechseln zu {name}',
+  '休息 {clock}': 'Pause {clock}',
+  '跳过休息': 'Pause überspringen',
+  '休息结束': 'Pause vorbei',
+  '休息': 'Pause',
+  '开始{name}的休息': 'Pause für {name} starten',
+
+  // domain/floor.ts
+  '史密斯机深蹲': 'Kniebeuge an der Smith-Maschine',
+  '没有深蹲架，用史密斯机，下到大腿平行': 'Kein Kniebeugenständer: an der Smith-Maschine bis zur Parallele',
+  '{change}，{why}': '{change}, {why}',
+  '今天状态{STATE_LABEL}，负荷下调': 'Heute {STATE_LABEL}: Last runter',
+
+  // db/training.ts
+  '这个备选今天已经在练': 'Diese Alternative ist heute schon drin',
 
   // components/AutoMarker.tsx
   '画面在晃，没法自动识别。下次把手机放在地上或三脚架上；这次请手动标。': 'Das Bild wackelt, deshalb ist keine automatische Erkennung möglich. Nächstes Mal das Handy auf den Boden oder ein Stativ stellen; diesen bitte von Hand markieren.',
@@ -1187,6 +1219,7 @@ export const de: Record<string, string> = {
 
   // domain/athletes.ts
   '我自己': 'Ich',
+  '示例运动员': 'Beispielathlet',
   '你好，我自己': 'Hallo',
   '你好，{name}': 'Hallo, {name}',
 

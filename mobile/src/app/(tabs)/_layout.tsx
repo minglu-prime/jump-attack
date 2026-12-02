@@ -1,14 +1,20 @@
 import { Tabs } from 'expo-router/tabs';
 
+import { DemoBanner } from '@/components/DemoBanner';
 import { Icon } from '@/components/Icon';
 import { tr } from '@/i18n';
+import { useAthlete } from '@/state/athlete';
 import { colors } from '@/theme';
 
 export default function TabsLayout() {
+  const { current } = useAthlete();
+  const demo = current?.is_demo === 1;
   return (
     <Tabs
       screenOptions={{
-        headerShown: false,
+        headerShown: demo,
+        header: () => <DemoBanner />,
+        headerShadowVisible: false,
         tabBarActiveTintColor: colors.accent,
         tabBarInactiveTintColor: colors.textMuted,
         tabBarStyle: { backgroundColor: colors.tabBar, borderTopColor: colors.divider },
