@@ -1,0 +1,38 @@
+# Repository material that native builds do not need.
+/.claude/
+/.github/
+/design/
+/docs/
+/raw material/
+/site/
+/tools/
+/*.mp4
+/README*.md
+/CLAUDE.md
+
+# Preserve mobile/.gitignore exclusions when EAS uses this file instead.
+node_modules/
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+.kotlin/
+*.orig.*
+*.jks
+*.keystore
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.pem
+.metro-health-check*
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+.DS_Store
+.env*
+*.tsbuildinfo
+/mobile/ios/
+/mobile/android/
+coverage/
+/mobile/.claude/
