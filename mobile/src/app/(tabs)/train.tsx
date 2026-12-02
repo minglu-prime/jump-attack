@@ -7,7 +7,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { BlockReason, blockLabel, RetestCard, SuggestionCard } from '@/components/blocks';
 import { Icon } from '@/components/Icon';
 import { AdjustmentNote, SessionItems, WeekStrip, type DayStatus } from '@/components/training';
-import { FadeIn } from '@/components/motion';
+import { FadeIn, Swap } from '@/components/motion';
 import { useTabTopEdges } from '@/components/DemoBanner';
 import { Button, Card, LoadFailed, Loading } from '@/components/ui';
 import { newSessionId } from '@/db/repo';
@@ -276,64 +276,66 @@ function PlanView({
         </Card>
       )}
 
-      <Card style={{ gap: 12 }}>
-        <View style={styles.dayHead}>
-          <Text style={text.muted}>{isToday ? tr('今天') : shortDate(selected)}</Text>
-          {workout?.finishedAt ? <Text style={[styles.tag, { color: colors.good }]}>{tr('已完成')}</Text> : workout ? <Text style={[styles.tag, { color: colors.warn }]}>{tr('进行中')}</Text> : null}
-        </View>
-        {planned && shown ? (
-          <>
-            <View style={{ gap: 2 }}>
-              <Text style={text.heading}>
-                {planned.session.code} · {planned.session.name}
-              </Text>
-              <Text style={text.muted}>
-                {planned.session.focus} ·{' '}
-                {planned.goal === 'test'
-                  ? tr('目标日')
-                  : planned.goal === 'taper'
-                    ? tr('赛前减量：量减半，强度不变')
-                    : planned.block && !planned.inserted && template.blocks?.[planned.block.type].weeks[planned.block.week].retest
-                      ? tr('减量复测周')
-                      : PHASE_NAMES[planned.phase]}
-                {planned.inserted && !planned.goal ? tr('（疲劳后插入）') : ''}
-              </Text>
-            </View>
-            <AdjustmentNote
-              adjustments={shown.adjustments}
-              reason={workout ? workout.reason : readiness.signals.join(tr('；')) || null}
-              dropPct={workout ? workout.cmjDrop : readiness.dropPct}
-              kneeReasons={knee?.reasons}
-            />
-            <SessionItems session={shown.session} />
-            {planned.goal === 'test' ? (
-              <TestDayActions today={isToday} />
-            ) : daysBetween(selected, today) >= 0 ? (
-              <Button
-                label={workout?.finishedAt ? tr('查看训练记录') : workout ? tr('继续训练') : isToday ? tr('开始训练') : tr('补记这次训练')}
-                variant={workout?.finishedAt ? 'secondary' : 'primary'}
-                busy={starting}
-                onPress={() => onStart(selected)}
-              />
-            ) : (
-              <Text style={text.caption}>{tr('到那天再开始')}</Text>
-            )}
-          </>
-        ) : (
-          <View style={{ gap: 4 }}>
-            <Text style={text.heading}>{finished && daysBetween(selected, today) <= 0 ? tr('计划已完成') : tr('休息日')}</Text>
-            <Text style={text.muted}>
-              {next ? tr('下次：{date} · {code} {name}', { date: shortDate(next.date), code: next.session.code, name: next.session.name }) : finished ? tr('测一次 CMJ 看看提升，再选下一个计划。') : ''}
-            </Text>
-            {missed.map((m) => (
-              <View key={m.date} style={styles.makeUp}>
-                <Text style={text.body}>{tr('周{day}的 {code} · {name} 还没练', { day: weekdayNames()[weekday(m.date) - 1], code: m.session.code, name: m.session.name })}</Text>
-                <Button label={tr('今天补练')} variant="secondary" busy={starting} onPress={() => onStart(m.date, true)} />
-              </View>
-            ))}
+      <Swap id={selected}>
+        <Card style={{ gap: 12 }}>
+          <View style={styles.dayHead}>
+            <Text style={text.muted}>{isToday ? tr('今天') : shortDate(selected)}</Text>
+            {workout?.finishedAt ? <Text style={[styles.tag, { color: colors.good }]}>{tr('已完成')}</Text> : workout ? <Text style={[styles.tag, { color: colors.warn }]}>{tr('进行中')}</Text> : null}
           </View>
-        )}
-      </Card>
+          {planned && shown ? (
+            <>
+              <View style={{ gap: 2 }}>
+                <Text style={text.heading}>
+                  {planned.session.code} · {planned.session.name}
+                </Text>
+                <Text style={text.muted}>
+                  {planned.session.focus} ·{' '}
+                  {planned.goal === 'test'
+                    ? tr('目标日')
+                    : planned.goal === 'taper'
+                      ? tr('赛前减量：量减半，强度不变')
+                      : planned.block && !planned.inserted && template.blocks?.[planned.block.type].weeks[planned.block.week].retest
+                        ? tr('减量复测周')
+                        : PHASE_NAMES[planned.phase]}
+                  {planned.inserted && !planned.goal ? tr('（疲劳后插入）') : ''}
+                </Text>
+              </View>
+              <AdjustmentNote
+                adjustments={shown.adjustments}
+                reason={workout ? workout.reason : readiness.signals.join(tr('；')) || null}
+                dropPct={workout ? workout.cmjDrop : readiness.dropPct}
+                kneeReasons={knee?.reasons}
+              />
+              <SessionItems session={shown.session} />
+              {planned.goal === 'test' ? (
+                <TestDayActions today={isToday} />
+              ) : daysBetween(selected, today) >= 0 ? (
+                <Button
+                  label={workout?.finishedAt ? tr('查看训练记录') : workout ? tr('继续训练') : isToday ? tr('开始训练') : tr('补记这次训练')}
+                  variant={workout?.finishedAt ? 'secondary' : 'primary'}
+                  busy={starting}
+                  onPress={() => onStart(selected)}
+                />
+              ) : (
+                <Text style={text.caption}>{tr('到那天再开始')}</Text>
+              )}
+            </>
+          ) : (
+            <View style={{ gap: 4 }}>
+              <Text style={text.heading}>{finished && daysBetween(selected, today) <= 0 ? tr('计划已完成') : tr('休息日')}</Text>
+              <Text style={text.muted}>
+                {next ? tr('下次：{date} · {code} {name}', { date: shortDate(next.date), code: next.session.code, name: next.session.name }) : finished ? tr('测一次 CMJ 看看提升，再选下一个计划。') : ''}
+              </Text>
+              {missed.map((m) => (
+                <View key={m.date} style={styles.makeUp}>
+                  <Text style={text.body}>{tr('周{day}的 {code} · {name} 还没练', { day: weekdayNames()[weekday(m.date) - 1], code: m.session.code, name: m.session.name })}</Text>
+                  <Button label={tr('今天补练')} variant="secondary" busy={starting} onPress={() => onStart(m.date, true)} />
+                </View>
+              ))}
+            </View>
+          )}
+        </Card>
+      </Swap>
     </>
   );
 }

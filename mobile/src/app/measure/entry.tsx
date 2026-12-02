@@ -85,5 +85,5 @@ const styles = StyleSheet.create({
   input: { flex: 1, color: colors.accent, fontFamily: fonts.numericBold, fontSize: 64, padding: 0 },
   unit: { color: colors.textMuted, fontSize: 20 },
   problem: { color: colors.warn, fontSize: 13 },
-  chips: { flexDirection: 'row', gap: 8 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
 });

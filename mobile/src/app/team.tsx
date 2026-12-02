@@ -87,7 +87,7 @@ const styles = StyleSheet.create({
   row: { backgroundColor: colors.surface, borderRadius: radius.row, padding: 16, flexDirection: 'row', alignItems: 'center', gap: 14 },
   rank: { width: 28, textAlign: 'center', color: colors.accent, fontFamily: fonts.numericBold, fontSize: 24 },
   line: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
-  name: { color: colors.text, fontSize: 15, fontWeight: '600' },
+  name: { flexShrink: 1, color: colors.text, fontSize: 15, fontWeight: '600' },
   gap: { marginLeft: 'auto', color: colors.text, fontFamily: fonts.numeric, fontSize: 18 },
   detail: { color: colors.textMuted, fontSize: 12 },
 });

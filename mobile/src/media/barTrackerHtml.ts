@@ -50,7 +50,7 @@ export function barTrackerHtml(o: TrackerOptions): string {
   #view { position: absolute; inset: 0; width: 100%; height: 100%; }
   video { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
   .row { display: flex; align-items: center; gap: 10px; padding: 8px 4px 0; }
-  .row label { color: ${o.muted}; width: 64px; flex: none; }
+  .row label { color: ${o.muted}; min-width: 64px; flex: none; }
   input[type=range] { flex: 1; accent-color: ${o.accent}; height: 28px; }
   #busy { position: absolute; left: 12px; right: 12px; bottom: 12px; height: 6px; border-radius: 3px; background: rgba(255,255,255,0.15); display: none; }
   #bar { height: 100%; width: 0; border-radius: 3px; background: ${o.accent}; }

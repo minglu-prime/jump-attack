@@ -472,7 +472,7 @@ export default function TrackSet() {
         {!filmed && detectedFps != null && detectedFps > 0 && detectedFps <= 30 && (
           <View style={styles.fpsRow}>
             <Text style={text.caption}>{tr('视频 {detectedFps} fps，用慢动作拍的选拍摄帧率', { detectedFps })}</Text>
-            <View style={{ flexDirection: 'row', gap: 6 }}>
+            <View style={styles.fpsChips}>
               <Chip label={tr('普通')} selected={slowMo == null} onPress={() => chooseSlowMo(null)} color={COLOR} />
               {SLOW_MO.map((f) => (
                 <Chip key={f} label={String(f)} selected={slowMo === f} onPress={() => chooseSlowMo(f)} color={COLOR} />
@@ -553,7 +553,7 @@ export default function TrackSet() {
               style={styles.autoRow}
             >
               <View style={[styles.autoDot, autoExport && styles.autoDotOn]} />
-              <Text style={text.caption}>{tr('保存时自动导出视频到相册')}</Text>
+              <Text style={[text.caption, { flex: 1 }]}>{tr('保存时自动导出视频到相册')}</Text>
             </Pressable>
             <Button
               label={exportingOnSave ? tr('已保存数据，正在导出视频…') : tr('保存这一组 · {best} m/s', { best: decimal(summary.best, 2) })}
@@ -594,13 +594,14 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     paddingHorizontal: 6,
   },
-  fpsRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  fpsRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  fpsChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   rep: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.divider },
   repNo: { width: 18, color: colors.textMuted, fontFamily: fonts.numeric, fontSize: 16 },
   repV: { color: COLOR, fontFamily: fonts.numericBold, fontSize: 22 },
   unit: { color: colors.textMuted, fontSize: 12 },
   warn: { color: colors.warn, fontSize: 13, lineHeight: 19 },
-  autoRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 },
+  autoRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 36, paddingVertical: 6 },
   autoDot: { width: 16, height: 16, borderRadius: 8, borderWidth: 1.5, borderColor: colors.border, backgroundColor: 'transparent' },
   autoDotOn: { borderColor: COLOR, backgroundColor: COLOR },
   footer: { paddingHorizontal: 16, paddingTop: 8, gap: 8 },

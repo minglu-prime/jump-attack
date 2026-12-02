@@ -93,11 +93,11 @@
       var c = +vane.dataset.cm;
       vane.classList.toggle('gapv', d > 0 && c > reach && c <= DUNK);
       vane.classList.toggle('overv', d <= 0 && c > DUNK && c <= reach);
-      if (sweep) { vane.style.animationDelay = (vanes.length - i) * 18 + 'ms'; vane.classList.add('sweep'); }
+      if (sweep) { vane.style.animationDelay = (vanes.length - i) * 10 + 'ms'; vane.classList.add('sweep'); }
     });
     rig.querySelector('.lab-dunk').textContent = lang === 'en' ? 'Dunk line' : '扣篮线';
     rig.querySelector('.lab-rim').textContent = lang === 'en' ? 'Rim' : '篮筐';
-    marker.style.top = y(reach) + 'px';
+    marker.style.transform = 'translateY(' + y(reach) + 'px)';
     marker.classList.toggle('over', d <= 0);
     gap.classList.toggle('over', d <= 0);
     gapLabel.textContent = t(d > 0 ? 'gapBelow' : 'gapOver');
@@ -124,6 +124,26 @@
       try { navigator.clipboard.writeText(code.textContent).then(function () { flash('copied'); }, fallback); } catch (e) { fallback(); }
     });
   });
+
+  /* ---------- scroll reveal (progressive, compositor-only) ---------- */
+  if ('IntersectionObserver' in window && window.matchMedia && window.matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+    var groups = document.querySelectorAll('.sec-head, .phones, .mods, .steps, .ways, .stats');
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        if (!e.isIntersecting) return;
+        e.target.classList.add('in');
+        io.unobserve(e.target);
+      });
+    }, { threshold: 0.12 });
+    groups.forEach(function (g) {
+      var targets = g.classList.contains('sec-head') ? [g] : Array.prototype.slice.call(g.children);
+      targets.forEach(function (el, idx) {
+        el.classList.add('reveal');
+        el.style.setProperty('--d', Math.min(idx, 4) * 40 + 'ms');
+        io.observe(el);
+      });
+    });
+  }
 
   applyLang(initialLang());
   render(+input.value, true);

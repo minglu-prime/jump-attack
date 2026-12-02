@@ -6,7 +6,7 @@ import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Icon } from '@/components/Icon';
-import { FadeIn, nextLayout, PressScale } from '@/components/motion';
+import { FadeIn, nextLayout, PressScale, Swap } from '@/components/motion';
 import { OUTCOME_COLOR, OutcomeButtons } from '@/components/OutcomeButtons';
 import { Button, Card, LoadFailed, Loading } from '@/components/ui';
 import { addDunkAttempt, deleteDunkAttempt, listDunkAttempts } from '@/db/dunkAttempts';
@@ -207,10 +207,10 @@ export default function Attempts() {
             {rimCm ?? '—'} cm · {BALL_NAME[ballNow]}
           </Text>
           {summary ? (
-            <>
+            <Swap id={`${summary.total}-${summary.made}`}>
               <Text style={styles.headline}>{tr('最近 {total} 次扣进 {made} 次', { total: summary.total, made: summary.made })}</Text>
               <Text style={text.muted}>{tr('碰框没进 {rim} · 没够到 {short}', { rim: summary.rim, short: summary.short })}</Text>
-            </>
+            </Swap>
           ) : (
             <Text style={styles.headline}>{tr('还没记录')}</Text>
           )}
@@ -303,15 +303,15 @@ const styles = StyleSheet.create({
   input: { width: 90, height: 44, borderRadius: 12, backgroundColor: colors.surfaceRaised, color: colors.text, fontFamily: fonts.numeric, fontSize: 22, textAlign: 'center' },
   unit: { width: 28, color: colors.textMuted, fontSize: 12 },
   segment: { flexDirection: 'row', gap: 8 },
-  segmentItem: { flex: 1, height: 40, borderRadius: radius.chip, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
+  segmentItem: { flex: 1, minHeight: 40, paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.chip, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center' },
   segmentOn: { backgroundColor: colors.accent, borderColor: colors.accent },
-  segmentText: { color: colors.textMuted, fontSize: 14, fontWeight: '600' },
+  segmentText: { color: colors.textMuted, fontSize: 14, fontWeight: '600', textAlign: 'center' },
   segmentTextOn: { color: colors.onAccent },
   problem: { color: colors.warn, fontSize: 13 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 36 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 36, paddingVertical: 6 },
   rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
   rowHeight: { color: colors.accent, fontFamily: fonts.numeric, fontSize: 15 },
-  rowTime: { width: 44, color: colors.textMuted, fontFamily: fonts.numeric, fontSize: 15 },
+  rowTime: { minWidth: 44, color: colors.textMuted, fontFamily: fonts.numeric, fontSize: 15 },
   rowText: { flex: 1, color: colors.text, fontSize: 14 },
   rowOutcome: { fontSize: 14, fontWeight: '700' },
   delete: { color: colors.textMuted, fontSize: 13 },

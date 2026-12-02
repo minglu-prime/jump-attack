@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { Animated, StyleSheet, Text, View } from 'react-native';
 import Svg, { Defs, Line, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 
 import { openDunkTest } from '@/components/dunkTests';
 import { Icon } from '@/components/Icon';
-import { CountUp, ease, useReduceMotion } from '@/components/motion';
+import { CountUp, ease, PressScale, useReduceMotion } from '@/components/motion';
 import { Digits } from '@/components/ui';
 import { greeting } from '@/domain/athletes';
 import { RIM_CM, reachRuler, type DunkDiagnosis } from '@/domain/dunk';
@@ -42,24 +42,33 @@ export function ReachHero({ diagnosis: d, standingReach, name, onSwitchAthlete }
 
   const reduce = useReduceMotion();
   const [sweep] = useState(() => new Animated.Value(0));
-  const [rise] = useState(() => new Animated.Value(0));
+  const [markerPos] = useState(() => new Animated.Value(HEIGHT));
+  const mounted = useRef(false);
   useEffect(() => {
     if (reduce == null) return;
     if (reduce) {
       sweep.setValue(1);
-      rise.setValue(1);
+      if (markerY != null) markerPos.setValue(markerY);
+      mounted.current = true;
       return;
     }
-    const intro = Animated.parallel([
-      Animated.timing(sweep, { toValue: 1, duration: motion.count, easing: ease, useNativeDriver: true }),
-      Animated.sequence([Animated.delay(motion.stagger * 2), Animated.timing(rise, { toValue: 1, duration: motion.count, easing: ease, useNativeDriver: true })]),
-    ]);
-    intro.start();
-    return () => intro.stop();
-  }, [reduce, sweep, rise]);
+    const targetY = markerY ?? HEIGHT;
+    if (!mounted.current) {
+      mounted.current = true;
+      const intro = Animated.parallel([
+        Animated.timing(sweep, { toValue: 1, duration: motion.count, easing: ease, useNativeDriver: true }),
+        Animated.sequence([Animated.delay(motion.stagger * 2), Animated.timing(markerPos, { toValue: targetY, duration: motion.count, easing: ease, useNativeDriver: true })]),
+      ]);
+      intro.start();
+      return () => intro.stop();
+    }
+    // Interruptible update when re-measuring or switching athletes.
+    const move = Animated.timing(markerPos, { toValue: targetY, duration: motion.chart, easing: ease, useNativeDriver: true });
+    move.start();
+    return () => move.stop();
+  }, [reduce, sweep, markerPos, markerY]);
 
   const swept = layout.vanes.filter((v) => v.state === 'swept').length;
-  const travel = markerY == null ? 0 : HEIGHT - markerY;
   const known = d.gapCm != null;
   const touchLabel = d.touch.source === 'approach' ? tr('助跑摸高') : tr('原地估算');
 
@@ -107,24 +116,38 @@ export function ReachHero({ diagnosis: d, standingReach, name, onSwitchAthlete }
 
         {markerY != null && (
           <>
-            <Animated.View style={[styles.trail, { top: markerY, height: travel, transform: [{ scaleY: rise }] }]} />
-            <Animated.View style={[styles.marker, { top: markerY - 7, transform: [{ translateY: rise.interpolate({ inputRange: [0, 1], outputRange: [travel, 0] }) }] }]} />
+            <Animated.View
+              style={[
+                styles.trail,
+                {
+                  top: 0,
+                  height: HEIGHT,
+                  transform: [{ scaleY: markerPos.interpolate({ inputRange: [0, HEIGHT], outputRange: [1, 0], extrapolate: 'clamp' }) }],
+                },
+              ]}
+            />
+            <Animated.View style={[styles.marker, { top: -7, transform: [{ translateY: markerPos }] }]} />
           </>
         )}
       </View>
 
       <View style={styles.column}>
-        <Pressable accessibilityRole="button" accessibilityLabel={tr('切换测试对象')} hitSlop={8} onPress={onSwitchAthlete} style={styles.greeting}>
-          <Text style={text.muted} numberOfLines={1}>{greeting(name)}</Text>
+        <PressScale scale={0.97} accessibilityLabel={tr('切换测试对象')} hitSlop={8} onPress={onSwitchAthlete} style={styles.greeting}>
+          <Text style={[text.muted, styles.greetingText]} numberOfLines={1}>{greeting(name)}</Text>
           <Icon name="chevronDown" size={12} color={colors.textMuted} />
-        </Pressable>
+        </PressScale>
         <Text style={text.title}>{tr('今天练什么？')}</Text>
 
         {known ? (
           <>
             <Text style={[text.muted, styles.gapLabel]}>{gapHeading(d).label}</Text>
             <View style={styles.gapRow}>
-              <Text style={styles.gap}>{d.gapCm! > 0 ? decimal(d.gapCm!, 1) : `+${decimal((-d.gapCm!), 1)}`}</Text>
+              <CountUp
+                value={d.gapCm!}
+                from={d.gapCm!}
+                format={(v) => (v > 0 ? decimal(v, 1) : `+${decimal(-v, 1)}`)}
+                style={styles.gap}
+              />
               <Text style={styles.gapUnit}>cm</Text>
             </View>
             <View
@@ -155,10 +178,10 @@ export function ReachHero({ diagnosis: d, standingReach, name, onSwitchAthlete }
           </>
         )}
         {!d.missing.includes('approach') && (
-          <Pressable accessibilityRole="button" accessibilityLabel={tr('测助跑摸高')} hitSlop={8} onPress={() => openDunkTest('approach')} style={styles.retest}>
+          <PressScale scale={0.97} accessibilityLabel={tr('测助跑摸高')} hitSlop={8} onPress={() => openDunkTest('approach')} style={styles.retest}>
             <Text style={styles.retestText}>{tr('再测助跑摸高')}</Text>
             <Icon name="chevronRight" size={14} color={colors.accent} />
-          </Pressable>
+          </PressScale>
         )}
       </View>
     </View>
@@ -200,10 +223,11 @@ const styles = StyleSheet.create({
   trail: { position: 'absolute', right: POLE + 1, width: 4, borderRadius: 2, backgroundColor: colors.accent, opacity: 0.3, transformOrigin: 'bottom' },
   marker: { position: 'absolute', right: POLE - 4, width: 14, height: 14, borderRadius: 7, backgroundColor: colors.accent, borderWidth: 3, borderColor: colors.bg },
   column: { position: 'absolute', left: 20, top: 0, width: 210 },
-  greeting: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', minHeight: 24 },
+  greeting: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', maxWidth: '100%', minHeight: 24 },
+  greetingText: { flexShrink: 1 },
   gapLabel: { marginTop: 18 },
   gapRow: { flexDirection: 'row', alignItems: 'baseline', gap: 6 },
-  gap: { color: colors.accent, fontFamily: fonts.numericBold, fontSize: 104, lineHeight: 108 },
+  gap: { color: colors.accent, fontFamily: fonts.numericBold, fontSize: 104, lineHeight: 108, fontVariant: ['tabular-nums'] },
   gapUnit: { color: colors.accent, fontFamily: fonts.numeric, fontSize: 24 },
   touchRow: { flexDirection: 'row', alignItems: 'baseline', gap: 6 },
   touch: { color: colors.text, fontFamily: fonts.numericBold, fontSize: 32 },

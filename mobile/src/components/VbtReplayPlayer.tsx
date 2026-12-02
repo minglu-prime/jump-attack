@@ -266,7 +266,6 @@ export const VbtReplayPlayer = forwardRef<VbtReplayHandle, Props>(function VbtRe
         <View style={styles.speedRow}>
           <Chip label={tr('1x 原速')} selected={speed === 1} onPress={() => pickSpeed(1)} />
           <Chip label={tr('0.5x 慢放')} selected={speed === 0.5} onPress={() => pickSpeed(0.5)} />
-          <View style={{ flex: 1 }} />
           <Button label={tr('再放一次')} variant="secondary" onPress={() => call(`window.vbtReplay.play(${speed})`)} disabled={state.name === 'loading' || exporting} style={styles.smallBtn} />
         </View>
 
@@ -292,9 +291,9 @@ const styles = StyleSheet.create({
   placeholder: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16 },
   placeholderText: { color: 'rgba(255,255,255,0.75)', fontSize: 13, textAlign: 'center' },
   controls: { gap: 8 },
-  speedRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  smallBtn: { height: 36, paddingHorizontal: 14 },
-  exportRow: { flexDirection: 'row', gap: 8 },
+  speedRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
+  smallBtn: { minHeight: 36, paddingHorizontal: 14, paddingVertical: 6, marginLeft: 'auto' },
+  exportRow: { flexDirection: 'row', gap: 8, alignItems: 'stretch' },
   info: { color: colors.textMuted, fontSize: 13, textAlign: 'center' },
   ok: { color: colors.good, fontSize: 13, textAlign: 'center', fontWeight: '600' },
   problem: { color: colors.warn, fontSize: 13, lineHeight: 19 },

@@ -1,6 +1,7 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
 import { Icon } from '@/components/Icon';
+import { PressScale } from '@/components/motion';
 import { weekdayNames, type ISODate } from '@/domain/dates';
 import { FATIGUE_DROP } from '@/domain/assess';
 import { formatPrescription, KIND_NAMES, type Adjustment, type SessionTemplate } from '@/domain/plan';
@@ -26,16 +27,16 @@ export function WeekStrip({
 }) {
   return (
     <View style={styles.strip}>
-      <Pressable accessibilityRole="button" accessibilityLabel={tr('上一周')} onPress={() => onShift(-1)} style={styles.shift}>
+      <PressScale scale={0.94} hitSlop={{ left: 8, right: 8 }} accessibilityLabel={tr('上一周')} onPress={() => onShift(-1)} style={styles.shift}>
         <Icon name="chevronLeft" size={18} color={colors.textMuted} />
-      </Pressable>
+      </PressScale>
       {days.map((d, i) => {
         const status = statusOf(d);
         const isSelected = d === selected;
         return (
-          <Pressable
+          <PressScale
             key={d}
-            accessibilityRole="button"
+            scale={0.96}
             accessibilityState={{ selected: isSelected }}
             accessibilityLabel={tr('周{day}{p}', { day: weekdayNames()[i], p: status === 'rest' ? tr(' 休息') : status === 'done' ? tr(' 已完成') : tr(' 有训练') })}
             onPress={() => onSelect(d)}
@@ -48,12 +49,12 @@ export function WeekStrip({
             ) : (
               <View style={[styles.dot, status === 'rest' && { opacity: 0 }, status === 'started' && { backgroundColor: colors.warn }, isSelected && { backgroundColor: colors.onAccent }]} />
             )}
-          </Pressable>
+          </PressScale>
         );
       })}
-      <Pressable accessibilityRole="button" accessibilityLabel={tr('下一周')} onPress={() => onShift(1)} style={styles.shift}>
+      <PressScale scale={0.94} hitSlop={{ left: 8, right: 8 }} accessibilityLabel={tr('下一周')} onPress={() => onShift(1)} style={styles.shift}>
         <Icon name="chevronRight" size={18} color={colors.textMuted} />
-      </Pressable>
+      </PressScale>
     </View>
   );
 }
@@ -129,7 +130,7 @@ export function AdjustmentNote({
 const styles = StyleSheet.create({
   strip: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   shift: { width: 28, height: 64, alignItems: 'center', justifyContent: 'center' },
-  day: { flex: 1, height: 64, borderRadius: 14, alignItems: 'center', justifyContent: 'center', gap: 2 },
+  day: { flex: 1, minHeight: 64, paddingVertical: 6, borderRadius: 14, alignItems: 'center', justifyContent: 'center', gap: 2 },
   daySelected: { backgroundColor: colors.accent },
   dayToday: { borderWidth: 1, borderColor: colors.accent },
   dayName: { color: colors.textMuted, fontSize: 11 },

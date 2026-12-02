@@ -1,11 +1,12 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import { ScrollView, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { LimiterTiles } from '@/components/dunk';
 import { Icon } from '@/components/Icon';
+import { PressScale, Rise } from '@/components/motion';
 import { TouchChart } from '@/components/TouchChart';
 import { useTabTopEdges } from '@/components/DemoBanner';
 import { Empty, LoadFailed, Loading } from '@/components/ui';
@@ -88,56 +89,62 @@ export default function History() {
         <Text style={text.title}>{tr('历史')}</Text>
 
         {diagnosis && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={tr('摸高历史')}
-            onPress={() => router.push({ pathname: '/history/[metric]', params: { metric: approach.length ? APPROACH_TOUCH.code : 'cmj' } })}
-            style={styles.featured}
-          >
-            <View style={styles.featuredTop}>
-              <Text style={text.muted}>{tr('摸高')}</Text>
-              {diagnosis.gapCm != null && (
-                <Text style={{ fontSize: 12, color: diagnosis.gapCm > 0 ? colors.textSoft : colors.good }}>
-                  {diagnosis.gapCm > 0 ? tr('离扣篮线还差 {gapCm} cm', { gapCm: decimal(diagnosis.gapCm, 1) }) : tr('已过扣篮线')}
-                </Text>
+          <Rise index={0}>
+            <PressScale
+              scale={0.98}
+              accessibilityLabel={tr('摸高历史')}
+              onPress={() => router.push({ pathname: '/history/[metric]', params: { metric: approach.length ? APPROACH_TOUCH.code : 'cmj' } })}
+              style={styles.featured}
+            >
+              <View style={styles.featuredTop}>
+                <Text style={text.muted}>{tr('摸高')}</Text>
+                {diagnosis.gapCm != null && (
+                  <Text style={{ fontSize: 12, color: diagnosis.gapCm > 0 ? colors.textSoft : colors.good }}>
+                    {diagnosis.gapCm > 0 ? tr('离扣篮线还差 {gapCm} cm', { gapCm: decimal(diagnosis.gapCm, 1) }) : tr('已过扣篮线')}
+                  </Text>
+                )}
+              </View>
+              {diagnosis.touch.value != null ? (
+                <>
+                  <Text style={styles.featuredValue}>
+                    {decimal(diagnosis.touch.value, 1)} <Text style={styles.featuredUnit}>cm</Text>
+                  </Text>
+                  <TouchChart approach={approach} standing={standing} line={diagnosis.line} />
+                  <View style={styles.legend}>
+                    <Legend dot={{ backgroundColor: APPROACH_TOUCH.color }} label={tr('助跑实测')} />
+                    <Legend dot={{ borderWidth: 1.5, borderColor: colors.textMuted }} label={tr('原地估算')} />
+                    <Legend dot={{ height: 0, borderTopWidth: 1.5, borderStyle: 'dashed', borderColor: colors.textSoft, width: 14 }} label={tr('扣篮线 {line}', { line: diagnosis.line })} />
+                  </View>
+                </>
+              ) : (
+                <Text style={text.muted}>{tr('{MISSING_TEXT}，摸高曲线就会出现在这里。', { MISSING_TEXT: MISSING_TEXT[diagnosis.missing.includes('standing_reach') ? 'standing_reach' : 'approach'] })}</Text>
               )}
-            </View>
-            {diagnosis.touch.value != null ? (
-              <>
-                <Text style={styles.featuredValue}>
-                  {decimal(diagnosis.touch.value, 1)} <Text style={styles.featuredUnit}>cm</Text>
-                </Text>
-                <TouchChart approach={approach} standing={standing} line={diagnosis.line} />
-                <View style={styles.legend}>
-                  <Legend dot={{ backgroundColor: APPROACH_TOUCH.color }} label={tr('助跑实测')} />
-                  <Legend dot={{ borderWidth: 1.5, borderColor: colors.textMuted }} label={tr('原地估算')} />
-                  <Legend dot={{ height: 0, borderTopWidth: 1.5, borderStyle: 'dashed', borderColor: colors.textSoft, width: 14 }} label={tr('扣篮线 {line}', { line: diagnosis.line })} />
-                </View>
-              </>
-            ) : (
-              <Text style={text.muted}>{tr('{MISSING_TEXT}，摸高曲线就会出现在这里。', { MISSING_TEXT: MISSING_TEXT[diagnosis.missing.includes('standing_reach') ? 'standing_reach' : 'approach'] })}</Text>
-            )}
-          </Pressable>
+            </PressScale>
+          </Rise>
         )}
 
-        {diagnosis && <LimiterTiles diagnosis={diagnosis} sprint={sprintRow} />}
+        {diagnosis && (
+          <Rise index={1}>
+            <LimiterTiles diagnosis={diagnosis} sprint={sprintRow} />
+          </Rise>
+        )}
 
         {error && <LoadFailed title={tr('历史没加载出来')} error={error} onRetry={load} />}
         {!loaded && !error && <Loading />}
 
         {loaded && withData.length === 0 && <Empty title={tr('还没有记录')} hint={tr('去首页做一次测试，成绩会出现在这里。')} />}
 
-        {CATEGORIES.map((g) => {
+        {CATEGORIES.map((g, gi) => {
           const groupRows = withData.filter((r) => r.def.category === g.key);
           if (groupRows.length === 0) return null;
           return (
-            <View key={g.key} style={{ gap: 10 }}>
+            <Rise key={g.key} index={gi + 2} style={{ gap: 10 }}>
               <Text style={text.section}>{g.name}</Text>
               {groupRows.map(({ def, color, results }) => {
                 const last = results.at(-1)!;
                 const note = def.estimate ? resultNote(def, last.best) : def.aggregate === 'mean' ? tr('6 趟平均') : null;
                 return (
-                  <Pressable key={def.code} accessibilityRole="button" onPress={() => router.push({ pathname: '/history/[metric]', params: { metric: def.code } })} style={styles.row}>
+                  <PressScale key={def.code} scale={0.98} onPress={() => router.push({ pathname: '/history/[metric]', params: { metric: def.code } })} style={styles.row}>
                     <View style={{ flex: 1, gap: 2 }}>
                       <Text style={styles.rowName}>{def.name}</Text>
                       <Text style={text.caption}>{tr('{length} 次测试{p}', { length: results.length, p: note ? ` · ${note}` : '' })}</Text>
@@ -146,10 +153,10 @@ export default function History() {
                       {formatValue(def, last.best)} <Text style={styles.rowUnit}>{def.unit}</Text>
                     </Text>
                     <Icon name="chevronRight" size={18} color={colors.textMuted} />
-                  </Pressable>
+                  </PressScale>
                 );
               })}
-            </View>
+            </Rise>
           );
         })}
       </ScrollView>
@@ -171,13 +178,13 @@ const styles = StyleSheet.create({
   content: { padding: 20, paddingTop: 28, gap: 20 },
   featured: { backgroundColor: colors.surface, borderRadius: radius.card, padding: 16, gap: 8 },
   featuredTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  featuredValue: { color: APPROACH_TOUCH.color, fontFamily: fonts.numericBold, fontSize: 56, lineHeight: 60 },
+  featuredValue: { color: APPROACH_TOUCH.color, fontFamily: fonts.numericBold, fontSize: 56, lineHeight: 60, fontVariant: ['tabular-nums'] },
   featuredUnit: { color: colors.textMuted, fontSize: 18 },
   legend: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 14, rowGap: 4 },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   legendDot: { width: 8, height: 8, borderRadius: 4 },
-  row: { backgroundColor: colors.surface, borderRadius: radius.row, height: 68, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  row: { backgroundColor: colors.surface, borderRadius: radius.row, minHeight: 68, paddingHorizontal: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 12 },
   rowName: { color: colors.text, fontSize: 15, fontWeight: '500' },
-  rowValue: { fontFamily: fonts.numeric, fontSize: 20 },
+  rowValue: { fontFamily: fonts.numeric, fontSize: 20, fontVariant: ['tabular-nums'] },
   rowUnit: { color: colors.textMuted, fontSize: 13 },
 });

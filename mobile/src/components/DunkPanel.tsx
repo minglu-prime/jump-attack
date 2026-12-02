@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, StyleSheet, Text, View } from 'react-native';
 
 import { STATUS_COLOR } from '@/components/dunk';
 import { Icon } from '@/components/Icon';
-import { ease, nextLayout, Turn, useReduceMotion } from '@/components/motion';
+import { ease, FadeIn, nextLayout, PressScale, Swap, Turn, useReduceMotion } from '@/components/motion';
 import { Card } from '@/components/ui';
 import { openDunkTest } from '@/components/dunkTests';
 import { BLOCKS, MISSING_TEXT, RIM_CM, reachRuler, type DunkDiagnosis, type DunkMetric, type Missing } from '@/domain/dunk';
@@ -105,10 +105,10 @@ export function DunkHero({ diagnosis: d, standingReach }: { diagnosis: DunkDiagn
         </>
       )}
       {!d.missing.includes('approach') && (
-        <Pressable accessibilityRole="button" accessibilityLabel={tr('测助跑摸高')} hitSlop={8} onPress={() => openDunkTest('approach')} style={styles.retest}>
+        <PressScale scale={0.97} accessibilityLabel={tr('测助跑摸高')} hitSlop={8} onPress={() => openDunkTest('approach')} style={styles.retest}>
           <Text style={styles.retestText}>{tr('再测助跑摸高')}</Text>
           <Icon name="chevronRight" size={14} color={colors.accent} />
-        </Pressable>
+        </PressScale>
       )}
     </Card>
   );
@@ -117,13 +117,13 @@ export function DunkHero({ diagnosis: d, standingReach }: { diagnosis: DunkDiagn
 function LimiterHead({ d }: { d: DunkDiagnosis }) {
   if (!d.limiter) return <Text style={text.body}>{tr('还缺数据，先做「下一步」里的测试。')}</Text>;
   return (
-    <>
+    <Swap id={`${d.limiter}-${d.confirmed}`} style={{ gap: 6 }}>
       <View style={styles.limiterRow}>
         <Text style={styles.limiter}>{BLOCKS[d.limiter].name}</Text>
         <Text style={[styles.badge, d.confirmed ? styles.badgeConfirmed : styles.badgePending]}>{d.confirmed ? tr('两次测试一致') : tr('再测一次确认')}</Text>
       </View>
       <Text style={text.body}>{BLOCKS[d.limiter].focus}</Text>
-    </>
+    </Swap>
   );
 }
 
@@ -137,23 +137,23 @@ function Reasons({ d }: { d: DunkDiagnosis }) {
 
 function MetricRow({ m, flat }: { m: DunkMetric; flat?: boolean }) {
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={m.name} onPress={() => openDunkTest(m.key)} style={({ pressed }) => [flat ? styles.flatRow : styles.row, pressed && styles.pressed]}>
+    <PressScale scale={0.98} accessibilityLabel={m.name} onPress={() => openDunkTest(m.key)} style={flat ? styles.flatRow : styles.row}>
       <View style={{ flex: 1, gap: 2 }}>
         <Text style={styles.rowName}>{m.name}</Text>
         <Text style={styles.rowTarget}>{targetText(m)}</Text>
       </View>
       <Text style={styles.rowValue}>{valueText(m)}</Text>
       <Text style={[styles.status, { color: STATUS_COLOR[m.status] }]}>{statusLabel(m)}</Text>
-    </Pressable>
+    </PressScale>
   );
 }
 
 function NextRow({ k, flat }: { k: Missing; flat?: boolean }) {
   return (
-    <Pressable accessibilityRole="button" onPress={() => openDunkTest(k)} style={({ pressed }) => [flat ? styles.flatRow : styles.row, pressed && styles.pressed]}>
+    <PressScale scale={0.98} onPress={() => openDunkTest(k)} style={flat ? styles.flatRow : styles.row}>
       <Text style={[styles.rowName, { flex: 1 }]}>{MISSING_TEXT[k]}</Text>
       <Icon name="chevronRight" size={18} color={colors.textMuted} />
-    </Pressable>
+    </PressScale>
   );
 }
 
@@ -210,12 +210,12 @@ export function DunkSummary({ diagnosis: d }: { diagnosis: DunkDiagnosis }) {
 
       <View style={styles.grid}>
         {d.metrics.map((m) => (
-          <Pressable
+          <PressScale
             key={m.key}
-            accessibilityRole="button"
+            scale={0.97}
             accessibilityLabel={tr('{name}，{m}', { name: m.name, m: statusLabel(m) })}
             onPress={() => openDunkTest(m.key)}
-            style={({ pressed }) => [styles.cell, pressed && styles.pressed]}
+            style={styles.cell}
           >
             <Text style={[styles.cellValue, m.value == null && { color: colors.textFaint }]} numberOfLines={1}>
               {valueText(m)}
@@ -226,22 +226,22 @@ export function DunkSummary({ diagnosis: d }: { diagnosis: DunkDiagnosis }) {
                 {m.name}
               </Text>
             </View>
-          </Pressable>
+          </PressScale>
         ))}
       </View>
 
       {next && (
-        <Pressable accessibilityRole="button" accessibilityLabel={MISSING_TEXT[next]} onPress={() => openDunkTest(next)} style={({ pressed }) => [styles.next, pressed && styles.pressed]}>
+        <PressScale scale={0.98} accessibilityLabel={MISSING_TEXT[next]} onPress={() => openDunkTest(next)} style={styles.next}>
           <Text style={styles.nextLabel}>{tr('下一步')}</Text>
           <Text style={styles.nextText} numberOfLines={2}>
             {MISSING_TEXT[next]}
           </Text>
           <Icon name="chevronRight" size={16} color={colors.accent} />
-        </Pressable>
+        </PressScale>
       )}
 
       {open && (
-        <View style={styles.more}>
+        <FadeIn offset={-4} style={styles.more}>
           {d.reasons.length > 0 && (
             <View style={{ gap: 4 }}>
               <Text style={styles.moreTitle}>{tr('为什么')}</Text>
@@ -262,15 +262,15 @@ export function DunkSummary({ diagnosis: d }: { diagnosis: DunkDiagnosis }) {
               ))}
             </View>
           )}
-        </View>
+        </FadeIn>
       )}
 
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityLabel={open ? tr('收起诊断详情') : tr('展开诊断详情')} onPress={toggle} style={[styles.toggle, open && { borderTopWidth: 0 }]}>
+      <PressScale scale={0.98} accessibilityState={{ expanded: open }} accessibilityLabel={open ? tr('收起诊断详情') : tr('展开诊断详情')} onPress={toggle} style={[styles.toggle, open && { borderTopWidth: 0 }]}>
         <Text style={styles.toggleText}>{open ? tr('收起') : later.length > 0 ? tr('理由、目标和另外 {length} 项待测', { length: later.length }) : tr('理由和各项目标')}</Text>
         <Turn open={open}>
           <Icon name="chevronDown" size={16} color={colors.textMuted} />
         </Turn>
-      </Pressable>
+      </PressScale>
     </Card>
   );
 }
@@ -294,30 +294,29 @@ const styles = StyleSheet.create({
   retestText: { color: colors.accent, fontSize: 14, fontWeight: '600' },
   limiterRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   limiter: { color: colors.text, fontSize: 24, fontWeight: '700' },
-  badge: { fontSize: 12, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, overflow: 'hidden' },
+  badge: { fontSize: 12, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, overflow: 'hidden' },
   badgeConfirmed: { color: colors.onAccent, backgroundColor: colors.good },
   badgePending: { color: colors.text, backgroundColor: colors.surfaceRaised },
   reason: { color: colors.textSoft, fontSize: 13, lineHeight: 20 },
-  row: { backgroundColor: colors.surface, borderRadius: radius.row, minHeight: 60, paddingHorizontal: 16, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  row: { backgroundColor: colors.surface, borderRadius: radius.row, minHeight: 60, paddingHorizontal: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 12 },
   flatRow: { minHeight: 56, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.divider },
-  pressed: { opacity: 0.7 },
   rowName: { color: colors.text, fontSize: 15, fontWeight: '500' },
   rowTarget: { color: colors.textMuted, fontSize: 12 },
-  rowValue: { color: colors.text, fontFamily: fonts.numeric, fontSize: 22 },
-  status: { width: 44, textAlign: 'right', fontSize: 12, fontWeight: '600' },
+  rowValue: { color: colors.text, fontFamily: fonts.numeric, fontSize: 22, fontVariant: ['tabular-nums'] },
+  status: { minWidth: 44, flexShrink: 0, textAlign: 'right', fontSize: 12, fontWeight: '600' },
   summary: { gap: 16 },
   summaryHead: { gap: 6 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 4, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.divider, paddingTop: 12 },
-  cell: { width: '33.333%', minHeight: 56, paddingVertical: 6, paddingRight: 8, gap: 2 },
-  cellValue: { color: colors.text, fontFamily: fonts.numericBold, fontSize: 24 },
-  cellLabel: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  cell: { width: '33.333%', minHeight: 56, paddingVertical: 8, paddingRight: 8, gap: 2 },
+  cellValue: { color: colors.text, fontFamily: fonts.numericBold, fontSize: 24, fontVariant: ['tabular-nums'] },
+  cellLabel: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   dot: { width: 6, height: 6, borderRadius: 3 },
   cellName: { color: colors.textMuted, fontSize: 11, flexShrink: 1 },
-  next: { minHeight: 48, borderRadius: radius.chip, backgroundColor: colors.accentTile, paddingHorizontal: 14, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  next: { minHeight: 48, borderRadius: 12, backgroundColor: colors.accentTile, paddingHorizontal: 14, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 10 },
   nextLabel: { color: colors.accent, fontSize: 12, fontWeight: '700' },
   nextText: { color: colors.text, fontSize: 14, flex: 1 },
   more: { gap: 16 },
   moreTitle: { color: colors.textMuted, fontSize: 12, fontWeight: '600', paddingBottom: 2 },
-  toggle: { minHeight: 44, marginTop: -8, marginBottom: -8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.divider },
-  toggleText: { color: colors.textMuted, fontSize: 13 },
+  toggle: { minHeight: 44, paddingVertical: 10, paddingHorizontal: 8, marginTop: -8, marginBottom: -8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.divider },
+  toggleText: { color: colors.textMuted, fontSize: 13, flexShrink: 1, textAlign: 'center' },
 });

@@ -188,7 +188,7 @@ const styles = StyleSheet.create({
   bar: { height: 10, borderRadius: 5 },
   rsi: { color: colors.text, fontFamily: fonts.numericBold, fontSize: 20 },
   jumps: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingTop: 6 },
-  jump: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, height: 28, borderRadius: 14, backgroundColor: colors.surfaceRaised },
+  jump: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 4, minHeight: 28, borderRadius: 14, backgroundColor: colors.surfaceRaised },
   jumpText: { color: colors.textSoft, fontFamily: fonts.numeric, fontSize: 14 },
   bestBox: { color: COLOR, fontFamily: fonts.numericBold, fontSize: 48, lineHeight: 52 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

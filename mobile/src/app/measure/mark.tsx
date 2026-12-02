@@ -192,7 +192,7 @@ export default function Mark() {
         {!camera && (
           <View style={styles.fpsRow}>
             <Text style={styles.label}>{tr('拍摄帧率{p}', { p: detectedFps ? tr('（视频 {detectedFps} fps）', { detectedFps }) : '' })}</Text>
-            <View style={{ flexDirection: 'row', gap: 6 }}>
+            <View style={styles.fpsChips}>
               {fpsChoices.map((f) => (
                 <Chip key={f} label={String(f)} selected={f === fps} onPress={() => changeFps(f)} />
               ))}
@@ -307,18 +307,19 @@ const styles = StyleSheet.create({
   frameTime: { color: 'rgba(255,255,255,0.7)', fontFamily: fonts.numeric, fontSize: 12 },
   phase: { position: 'absolute', right: 12, top: 12, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, borderWidth: 1, backgroundColor: colors.surface },
   phaseText: { fontSize: 12, fontWeight: '700' },
-  fpsRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  fpsRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  fpsChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   label: { color: colors.textMuted, fontSize: 12 },
   slowMoHint: { color: colors.warn, fontSize: 12, lineHeight: 18 },
   stepRow: { flexDirection: 'row', gap: 8 },
-  step: { flex: 1, height: 44, borderRadius: 12, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+  step: { flex: 1, minHeight: 44, paddingVertical: 6, paddingHorizontal: 4, borderRadius: 12, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
   stepText: { color: colors.text, fontFamily: fonts.numeric, fontSize: 18 },
-  markRow: { flexDirection: 'row', gap: 10 },
+  markRow: { flexDirection: 'row', gap: 10, alignItems: 'stretch' },
   markCard: { flex: 1, gap: 6, alignItems: 'center' },
-  markButton: { alignSelf: 'stretch', height: 60, borderRadius: radius.chip, borderWidth: 1.5, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
-  markTitle: { fontSize: 15, fontWeight: '700' },
-  markHint: { color: colors.textMuted, fontSize: 11 },
-  markValue: { color: colors.textSoft, fontFamily: fonts.numeric, fontSize: 16, padding: 6 },
+  markButton: { alignSelf: 'stretch', minHeight: 60, paddingHorizontal: 8, paddingVertical: 8, borderRadius: radius.chip, borderWidth: 1.5, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+  markTitle: { fontSize: 15, fontWeight: '700', textAlign: 'center' },
+  markHint: { color: colors.textMuted, fontSize: 11, textAlign: 'center' },
+  markValue: { color: colors.textSoft, fontFamily: fonts.numeric, fontSize: 16, padding: 6, textAlign: 'center' },
   result: { minHeight: 84, borderRadius: radius.card, backgroundColor: colors.surface, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', padding: 12 },
   resultCell: { alignItems: 'center', gap: 2 },
   resultValue: { color: colors.text, fontFamily: fonts.numericBold, fontSize: 36 },

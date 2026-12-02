@@ -78,7 +78,7 @@ export default function SpeedTests() {
 
 const styles = StyleSheet.create({
   content: { padding: 20, paddingTop: 8, gap: 10 },
-  row: { backgroundColor: colors.surface, borderRadius: radius.row, height: 68, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 14 },
+  row: { backgroundColor: colors.surface, borderRadius: radius.row, minHeight: 68, paddingHorizontal: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 14 },
   code: { width: 84, fontFamily: fonts.numericBold, fontSize: 26 },
   name: { color: colors.text, fontSize: 15, fontWeight: '500' },
   custom: { backgroundColor: colors.surface, borderRadius: radius.row, padding: 16, gap: 10 },

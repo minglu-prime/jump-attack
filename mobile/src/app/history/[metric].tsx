@@ -1,8 +1,9 @@
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { FadeIn, PressScale } from '@/components/motion';
 import { TrendChart } from '@/components/TrendChart';
 import { Empty, LoadFailed, Loading } from '@/components/ui';
 import { listMetricResults, listSessionValues, sessionTimings, type SessionResult } from '@/db/repo';
@@ -95,91 +96,93 @@ export default function MetricHistory() {
   const line = def.code === APPROACH_TOUCH.code && current ? dunkLine(current.rim_height_cm, current.dunk_clearance_cm) : null;
 
   return (
-    <ScrollView contentContainerStyle={styles.content}>
-      <Stack.Screen options={{ title: def.name }} />
-      <Text style={styles.count}>{tr('{length} 条记录{p}', { length: results.length, p: verdict && verdict.swc > 0 ? tr(' · 最小有意义变化 {swc} {unit}', { swc: decimal(verdict.swc, def.decimals), unit: def.unit }) : '' })}</Text>
+    <FadeIn style={{ flex: 1 }}>
+      <ScrollView contentContainerStyle={styles.content}>
+        <Stack.Screen options={{ title: def.name }} />
+        <Text style={styles.count}>{tr('{length} 条记录{p}', { length: results.length, p: verdict && verdict.swc > 0 ? tr(' · 最小有意义变化 {swc} {unit}', { swc: decimal(verdict.swc, def.decimals), unit: def.unit }) : '' })}</Text>
 
-      {latest ? (
-        <>
-          <View style={styles.headline}>
-            <Text style={[styles.big, { color }]}>{formatValue(def, latest.best)}</Text>
-            <Text style={styles.unit}>{def.unit}</Text>
-            {sinceFirst != null && (
-              <Text style={[styles.change, { color: tone(sinceFirst) }]}>{tr('首次以来 {p}{sinceFirst} {unit}', { p: sinceFirst >= 0 ? '+' : '−', sinceFirst: decimal(Math.abs(sinceFirst), def.decimals), unit: def.unit })}</Text>
-            )}
-          </View>
-          {mixed ? (
-            <Text style={styles.note}>
-              {[baseNote(latest), tr('{TIMING_NOTE}，只和{TIMING_NOTE}的成绩比较', { TIMING_NOTE: TIMING_NOTE[latest.timing] }), onPoorDay(latest, poor) ? tr('状态差，不计入趋势') : null].filter(Boolean).join(' · ')}
-            </Text>
-          ) : (
-            note(latest) && <Text style={styles.note}>{note(latest)}</Text>
-          )}
-          {line != null && <Text style={styles.note}>{latest.best < line ? tr('离扣篮线 {line} cm 还差 {line2} cm', { line, line2: decimal((line - latest.best), 1) }) : tr('已过扣篮线 {line} cm', { line })}</Text>}
-
-          <TrendChart
-            color={color}
-            points={recent.map((r) => ({ label: shortDate(r.started_at), value: r.best, display: formatValue(def, r.best) }))}
-            target={line != null ? { value: line, label: tr('扣篮线 {line}', { line }) } : undefined}
-          />
-
-          <View>
-            <View style={[styles.tableRow, styles.tableHead]}>
-              <Text style={styles.headCell}>{tr('日期')}</Text>
-              <Text style={[styles.headCell, styles.right]}>{tr('成绩')}</Text>
-              <Text style={[styles.headCell, styles.right]}>{tr('较上次')}</Text>
+        {latest ? (
+          <>
+            <View style={styles.headline}>
+              <Text style={[styles.big, { color }]}>{formatValue(def, latest.best)}</Text>
+              <Text style={styles.unit}>{def.unit}</Text>
+              {sinceFirst != null && (
+                <Text style={[styles.change, { color: tone(sinceFirst) }]}>{tr('首次以来 {p}{sinceFirst} {unit}', { p: sinceFirst >= 0 ? '+' : '−', sinceFirst: decimal(Math.abs(sinceFirst), def.decimals), unit: def.unit })}</Text>
+              )}
             </View>
-            {timed
-              .map((r, i) => ({ r, prev: previous[i] }))
-              .reverse()
-              .map(({ r, prev }) => {
-                const d = prev ? r.best - prev.best : null;
-                const rowNote = note(r);
-                return (
-                  <Pressable
-                    key={r.session_id}
-                    accessibilityRole="button"
-                    accessibilityLabel={tr('{started_at} 的记录', { started_at: fullDate(r.started_at) })}
-                    accessibilityHint={tr('查看每一次，改错或删除')}
-                    onPress={() => router.push({ pathname: '/measure/result', params: { metric: def.code, session: r.session_id, from: 'history' } })}
-                    style={styles.tableRow}
-                  >
-                    <Text style={styles.dateCell}>{fullDate(r.started_at)}</Text>
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.valueCell, styles.right]}>
-                        {formatValue(def, r.best)} {def.unit}
+            {mixed ? (
+              <Text style={styles.note}>
+                {[baseNote(latest), tr('{TIMING_NOTE}，只和{TIMING_NOTE}的成绩比较', { TIMING_NOTE: TIMING_NOTE[latest.timing] }), onPoorDay(latest, poor) ? tr('状态差，不计入趋势') : null].filter(Boolean).join(' · ')}
+              </Text>
+            ) : (
+              note(latest) && <Text style={styles.note}>{note(latest)}</Text>
+            )}
+            {line != null && <Text style={styles.note}>{latest.best < line ? tr('离扣篮线 {line} cm 还差 {line2} cm', { line, line2: decimal((line - latest.best), 1) }) : tr('已过扣篮线 {line} cm', { line })}</Text>}
+
+            <TrendChart
+              color={color}
+              points={recent.map((r) => ({ label: shortDate(r.started_at), value: r.best, display: formatValue(def, r.best) }))}
+              target={line != null ? { value: line, label: tr('扣篮线 {line}', { line }) } : undefined}
+            />
+
+            <View>
+              <View style={[styles.tableRow, styles.tableHead]}>
+                <Text style={styles.headCell}>{tr('日期')}</Text>
+                <Text style={[styles.headCell, styles.right]}>{tr('成绩')}</Text>
+                <Text style={[styles.headCell, styles.right]}>{tr('较上次')}</Text>
+              </View>
+              {timed
+                .map((r, i) => ({ r, prev: previous[i] }))
+                .reverse()
+                .map(({ r, prev }) => {
+                  const d = prev ? r.best - prev.best : null;
+                  const rowNote = note(r);
+                  return (
+                    <PressScale
+                      key={r.session_id}
+                      scale={0.99}
+                      accessibilityLabel={tr('{started_at} 的记录', { started_at: fullDate(r.started_at) })}
+                      accessibilityHint={tr('查看每一次，改错或删除')}
+                      onPress={() => router.push({ pathname: '/measure/result', params: { metric: def.code, session: r.session_id, from: 'history' } })}
+                      style={styles.tableRow}
+                    >
+                      <Text style={styles.dateCell}>{fullDate(r.started_at)}</Text>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.valueCell, styles.right]}>
+                          {formatValue(def, r.best)} {def.unit}
+                        </Text>
+                        {rowNote && <Text style={[styles.rowNote, styles.right]}>{rowNote}</Text>}
+                      </View>
+                      <Text style={[styles.deltaCell, styles.right, { color: d == null ? colors.textMuted : tone(d) }]}>
+                        {d == null ? '—' : `${d >= 0 ? '+' : '−'}${decimal(Math.abs(d), def.decimals)}`}
                       </Text>
-                      {rowNote && <Text style={[styles.rowNote, styles.right]}>{rowNote}</Text>}
-                    </View>
-                    <Text style={[styles.deltaCell, styles.right, { color: d == null ? colors.textMuted : tone(d) }]}>
-                      {d == null ? '—' : `${d >= 0 ? '+' : '−'}${decimal(Math.abs(d), def.decimals)}`}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-          </View>
-        </>
-      ) : (
-        <Empty title={tr('还没有记录')} />
-      )}
-    </ScrollView>
+                    </PressScale>
+                  );
+                })}
+            </View>
+          </>
+        ) : (
+          <Empty title={tr('还没有记录')} />
+        )}
+      </ScrollView>
+    </FadeIn>
   );
 }
 
 const styles = StyleSheet.create({
-  content: { padding: 20, paddingTop: 4, gap: 14 },
+  content: { padding: 20, paddingTop: 4, gap: 16 },
   count: { color: colors.textMuted, fontSize: 12 },
   headline: { flexDirection: 'row', alignItems: 'baseline', gap: 10 },
-  big: { fontFamily: fonts.numericBold, fontSize: 56, lineHeight: 60 },
+  big: { fontFamily: fonts.numericBold, fontSize: 56, lineHeight: 60, fontVariant: ['tabular-nums'] },
   unit: { color: colors.textMuted, fontSize: 15 },
-  change: { marginLeft: 'auto', fontSize: 12 },
-  note: { color: colors.textSoft, fontSize: 13, marginTop: -6 },
+  change: { marginLeft: 'auto', fontSize: 12, fontVariant: ['tabular-nums'] },
+  note: { color: colors.textSoft, fontSize: 13, marginTop: -4 },
   rowNote: { color: colors.textMuted, fontSize: 11 },
-  tableRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 11, paddingHorizontal: 4, borderBottomWidth: 1, borderBottomColor: colors.divider },
+  tableRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, paddingHorizontal: 4, borderBottomWidth: 1, borderBottomColor: colors.divider },
   tableHead: { paddingVertical: 8 },
   headCell: { flex: 1, color: colors.textMuted, fontSize: 12 },
   right: { textAlign: 'right' },
-  dateCell: { flex: 1, color: colors.textSoft, fontSize: 13 },
-  valueCell: { flex: 1, color: colors.text, fontFamily: fonts.numeric, fontSize: 18 },
-  deltaCell: { flex: 1, fontFamily: fonts.numeric, fontSize: 15 },
+  dateCell: { flex: 1, color: colors.textSoft, fontSize: 13, fontVariant: ['tabular-nums'] },
+  valueCell: { flex: 1, color: colors.text, fontFamily: fonts.numeric, fontSize: 18, fontVariant: ['tabular-nums'] },
+  deltaCell: { flex: 1, fontFamily: fonts.numeric, fontSize: 15, fontVariant: ['tabular-nums'] },
 });

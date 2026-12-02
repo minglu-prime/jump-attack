@@ -85,6 +85,6 @@ const styles = StyleSheet.create({
   reasonTitle: { color: colors.textMuted, fontSize: 12 },
   reasonText: { color: colors.textSoft, fontSize: 13, lineHeight: 19 },
   tests: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  testButton: { height: 40, paddingHorizontal: 14 },
-  actions: { flexDirection: 'row', gap: 10 },
+  testButton: { minHeight: 40, paddingHorizontal: 14, paddingVertical: 8 },
+  actions: { flexDirection: 'row', gap: 10, alignItems: 'stretch' },
 });
