@@ -65,12 +65,12 @@ Vier Wege, **zur Nutzung braucht keiner Xcode oder ein Apple- / Google-Entwickle
 
 | Weg | Geeignet für | So geht’s |
 |---|---|---|
-| 🤖 **Android-APK** | Eigenständige Nutzung auf Android, ohne Expo Go oder laufenden Computer | Den **[APK-Download](https://expo.dev/artifacts/eas/9GMlqI86QM1wnT8yYxiGaRc8cn0KllQ6lZ3azELBWUc.apk)** auf dem Handy öffnen, dem Browser die App-Installation erlauben und installieren; [QR-Code und Anleitung (Chinesisch)](docs/android-install.md) |
+| 🤖 **Android-APK** | Eigenständige Nutzung auf Android, ohne Expo Go oder laufenden Computer | Den **[APK-Download](https://expo.dev/artifacts/eas/wu10IYV8sd7gTaDn_2e_k9ymnRmiE-RkfEwvrDg4Dj8.apk)** auf dem Handy öffnen, dem Browser die App-Installation erlauben und installieren; [QR-Code und Anleitung (Chinesisch)](docs/android-install.md) |
 | 🌐 **Web-App** | Kurz reinschauen, vorführen | **[minglu-prime.github.io/jump-attack](https://minglu-prime.github.io/jump-attack/)** in Safari auf dem iPhone öffnen, dann Teilen → Zum Home-Bildschirm, um sie im Vollbild zu nutzen |
 | 📱 **Expo Go Cloud-Build** | Tägliche Nutzung ohne Computer | In Expo Go mit dem eigenen Expo-Konto anmelden und `exp://u.expo.dev/589a8a7c-8269-46a9-a6f1-a9fa25be2636?channel-name=main` öffnen |
 | 💻 **Vom Computer** | Code ändern, einen Branch testen | Siehe den eingeklappten Abschnitt unten |
 
-GitHub Actions aktualisiert Web-App und Expo Go Cloud-Build nach Merges in `main`. Die aktuelle APK nutzt den Kanal `preview` und folgt `main` nicht automatisch. APK-Version: 1.0.0, etwa 116 MB. Expo nennt als Aufbewahrungsfrist **2026-12-14**; läuft der Link ab, muss ein neuer Download bereitgestellt werden.
+GitHub Actions aktualisiert Web-App und Expo Go Cloud-Build nach Merges in `main`. Die aktuelle APK nutzt den Kanal `preview` und folgt `main` nicht automatisch. APK-Version: 1.0.0, etwa 143 MB. Expo nennt als Aufbewahrungsfrist **2026-12-15**; läuft der Link ab, muss ein neuer Download bereitgestellt werden.
 
 **Erster Start**: Unter Ich Körpergewicht, Reichhöhe im Stand und Dunk-Ziel speichern → auf der Startseite einen Test öffnen und Ergebnisse eintragen oder ein Video importieren → Dunk-Diagnose ansehen, Trainingsplan wählen und die heutige Einheit dokumentieren.
 

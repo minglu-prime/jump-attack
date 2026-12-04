@@ -4,7 +4,7 @@ Jump Attack 可以作为独立安卓 App 使用，不需要 Expo Go、Google Pla
 
 ## 下载与安装
 
-[下载 Android APK（1.0.0 / build 1，约 116 MB）](https://expo.dev/artifacts/eas/9GMlqI86QM1wnT8yYxiGaRc8cn0KllQ6lZ3azELBWUc.apk)
+[下载 Android APK（1.0.0 / build 1，约 143 MB）](https://expo.dev/artifacts/eas/wu10IYV8sd7gTaDn_2e_k9ymnRmiE-RkfEwvrDg4Dj8.apk)
 
 用手机相机扫描二维码，也可以打开下载链接：
 
@@ -14,7 +14,7 @@ Jump Attack 可以作为独立安卓 App 使用，不需要 Expo Go、Google Pla
 2. 如果系统要求授权，允许当前浏览器或文件管理器「安装未知来源应用」，返回并继续安装。
 3. 打开 **Jump Attack**。首次拍摄或导入视频时，按页面提示授予相机或相册访问权限。安装和本地记录不要求登录云同步账号。
 
-此 APK 于 **2026-11-30** 构建成功，安装包 ZIP 完整性及内置 JavaScript 包已检查，尚未完成安卓真机功能验证。[Expo 构建记录](https://expo.dev/accounts/sam-lis-team/projects/jump-attack/builds/c29bd9ac-df2d-4808-b587-8b9bdee4de79)标注保留至 **2026-12-14**；下载链接失效时，需要重新提供安装包，并同步更新本文的链接及二维码。APK 不提交到 Git 仓库。
+此 APK 于 **2026-12-01** 构建成功，安装包完整性及内置 JavaScript 包已检查，且已向 `preview` 渠道推送最新更新。[Expo 构建记录](https://expo.dev/accounts/sam-lis-team/projects/jump-attack/builds/fedc38d5-ecbc-433e-a9be-b8144e28d481)标注保留至 **2026-12-15**；下载链接失效时，需要重新提供安装包，并同步更新本文的链接及二维码。APK 不提交到 Git 仓库。
 
 ## 第一次使用
 
