@@ -3,6 +3,7 @@ import Storage from 'expo-sqlite/kv-store';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { listAthletes, type Athlete } from '@/db/repo';
+import { useOptionalSync } from '@/state/sync';
 
 type AthleteContextValue = {
   athletes: Athlete[];
@@ -29,6 +30,7 @@ async function lastPicked(): Promise<number | null> {
 /** Who is being tested. The design's "切换测试对象" switches this. */
 export function AthleteProvider({ children }: { children: ReactNode }) {
   const db = useSQLiteContext();
+  const epoch = useOptionalSync()?.epoch ?? 0;
   const [athletes, setAthletes] = useState<Athlete[]>([]);
   const [currentId, setCurrentId] = useState<number | null>(null);
 
@@ -47,7 +49,7 @@ export function AthleteProvider({ children }: { children: ReactNode }) {
     return () => {
       alive = false;
     };
-  }, [db]);
+  }, [db, epoch]);
 
   const select = useCallback((id: number) => {
     setCurrentId(id);

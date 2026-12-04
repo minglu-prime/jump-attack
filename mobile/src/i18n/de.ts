@@ -1953,7 +1953,7 @@ export const de: Record<string, string> = {
   '今天状态差（恢复、CMJ 或热身速度偏低），这次成绩不计入进步趋势，也不拉低基线。': 'Schlechter Tag (Erholung, CMJ oder Aufwärmtempo niedrig): Dieses Ergebnis zählt nicht zum Fortschrittstrend und senkt deinen Normalwert nicht.',
 
   // sync/client.ts
-  '邮箱或密码不对。': 'E-Mail oder Passwort falsch.',
+  '邮箱或密码不对；第一次用请点右边的「注册」。': 'E-Mail oder Passwort falsch. Beim ersten Mal rechts auf „Registrieren“ tippen.',
   '这个邮箱已经注册过了，直接登录。': 'Diese E-Mail ist schon registriert. Bitte einfach anmelden.',
   '密码至少 6 位。': 'Das Passwort braucht mindestens 6 Zeichen.',
   '邮箱还没确认：去邮箱点一下确认链接，再回来登录。': 'E-Mail noch nicht bestätigt: Öffne den Bestätigungslink in deiner E-Mail und melde dich dann hier an.',
@@ -2130,6 +2130,7 @@ export const de: Record<string, string> = {
   '存到相册': 'In Fotos sichern',
   '分享视频': 'Video teilen',
   '网页版不能直接存入相册，请用分享/下载按钮保存。': 'Die Web-Version kann nicht direkt in Fotos sichern; bitte Teilen/Herunterladen nutzen.',
+  '当前版本不支持直接存入相册，请用分享/下载按钮保存，或更新安装包。': 'Diese Version kann nicht direkt in Fotos sichern; bitte Teilen/Herunterladen nutzen oder die App aktualisieren.',
   '没有相册写入权限，请在系统设置里允许本应用保存视频到相册。': 'Keine Schreibberechtigung für Fotos. Bitte in den Systemeinstellungen erlauben.',
   '存到相册失败：{p}': 'Speichern in Fotos fehlgeschlagen: {p}',
   '发力': 'Druck',

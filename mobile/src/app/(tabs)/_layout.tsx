@@ -1,16 +1,22 @@
 import { Tabs } from 'expo-router/tabs';
+import { Fragment } from 'react';
 
 import { DemoBanner } from '@/components/DemoBanner';
 import { Icon } from '@/components/Icon';
 import { tr } from '@/i18n';
 import { useAthlete } from '@/state/athlete';
+import { useLang } from '@/state/lang';
+import { useOptionalSync } from '@/state/sync';
 import { colors } from '@/theme';
 
 export default function TabsLayout() {
   const { current } = useAthlete();
+  const epoch = useOptionalSync()?.epoch ?? 0;
+  const { lang } = useLang();
   const demo = current?.is_demo === 1;
   return (
     <Tabs
+      screenLayout={({ children }) => <Fragment key={`${epoch}:${lang}`}>{children}</Fragment>}
       screenOptions={{
         headerShown: demo,
         header: () => <DemoBanner />,
