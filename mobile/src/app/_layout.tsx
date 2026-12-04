@@ -30,12 +30,12 @@ const theme = {
 export { ErrorScreen as ErrorBoundary };
 
 export default function RootLayout() {
-  const [fontsLoaded] = useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     [fonts.numeric]: require('@expo-google-fonts/big-shoulders-display/BigShouldersDisplay_700Bold.ttf'),
     [fonts.numericBold]: require('@expo-google-fonts/big-shoulders-display/BigShouldersDisplay_800ExtraBold.ttf'),
   });
   const turn = useDatabaseTurn(loadLanguage);
-  if (!fontsLoaded || turn === 'asking') return null;
+  if ((!fontsLoaded && !fontError) || turn === 'asking') return null;
   if (webDatabaseBlocked()) {
     return (
       <View style={styles.blocked}>
