@@ -2,6 +2,7 @@ import { useFonts } from 'expo-font';
 import { DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import { SQLiteProvider } from 'expo-sqlite';
 import { StatusBar } from 'expo-status-bar';
+import { Fragment } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 
 import { DemoGate } from '@/components/DemoGate';
@@ -10,8 +11,8 @@ import { KeyboardDoneBar } from '@/components/KeyboardDoneBar';
 import { migrate } from '@/db/migrations';
 import { tr } from '@/i18n';
 import { AthleteProvider } from '@/state/athlete';
-import { initLanguage, LangProvider, loadLanguage } from '@/state/lang';
-import { SyncProvider } from '@/state/sync';
+import { initLanguage, LangProvider, loadLanguage, useLang } from '@/state/lang';
+import { SyncProvider, useSync } from '@/state/sync';
 import { colors, fonts } from '@/theme';
 import { useDatabaseTurn } from '@/web/databaseTurn';
 import { setupWeb, webDatabaseBlocked } from '@/web/setup';
@@ -29,12 +30,12 @@ const theme = {
 export { ErrorScreen as ErrorBoundary };
 
 export default function RootLayout() {
-  const [fontsLoaded] = useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     [fonts.numeric]: require('@expo-google-fonts/big-shoulders-display/BigShouldersDisplay_700Bold.ttf'),
     [fonts.numericBold]: require('@expo-google-fonts/big-shoulders-display/BigShouldersDisplay_800ExtraBold.ttf'),
   });
   const turn = useDatabaseTurn(loadLanguage);
-  if (!fontsLoaded || turn === 'asking') return null;
+  if ((!fontsLoaded && !fontError) || turn === 'asking') return null;
   if (webDatabaseBlocked()) {
     return (
       <View style={styles.blocked}>
@@ -56,11 +57,11 @@ export default function RootLayout() {
   return (
     <ThemeProvider value={theme}>
       <SQLiteProvider databaseName="jump-attack.db" onInit={migrate}>
-        {/* SyncProvider remounts everything below after a restore, so every screen reads the new data. */}
-        <SyncProvider>
+        {/* Keep the native Stack mounted across restores and language switches; screenLayout remounts scenes safely. */}
+        <SyncProvider remountChildren={false}>
           <DemoGate>
             <AthleteProvider>
-              <LangProvider>
+              <LangProvider remountChildren={false}>
                 <RootStack />
               </LangProvider>
             </AthleteProvider>
@@ -73,10 +74,15 @@ export default function RootLayout() {
 
 /** The screens, rendered inside LangProvider so a language switch rebuilds their titles too. */
 function RootStack() {
+  const { epoch } = useSync();
+  const { lang } = useLang();
   return (
     <>
       <StatusBar style="dark" />
       <Stack
+        screenLayout={({ route, children }) =>
+          route.name === '(tabs)' ? children : <Fragment key={`${epoch}:${lang}`}>{children}</Fragment>
+        }
         screenOptions={{
           headerStyle: { backgroundColor: colors.bg },
           headerTintColor: colors.text,

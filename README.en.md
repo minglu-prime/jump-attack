@@ -65,12 +65,12 @@ Four ways, **none require Xcode or an Apple / Google developer account to use**:
 
 | Way | Best for | How |
 |---|---|---|
-| 🤖 **Android APK** | Standalone Android use, without Expo Go or a running computer | Open the **[APK download](https://expo.dev/artifacts/eas/9GMlqI86QM1wnT8yYxiGaRc8cn0KllQ6lZ3azELBWUc.apk)** on your phone, allow that browser to install apps, then install; [QR code and detailed guide (Chinese)](docs/android-install.md) |
+| 🤖 **Android APK** | Standalone Android use, without Expo Go or a running computer | Open the **[APK download](https://expo.dev/artifacts/eas/wu10IYV8sd7gTaDn_2e_k9ymnRmiE-RkfEwvrDg4Dj8.apk)** on your phone, allow that browser to install apps, then install; [QR code and detailed guide (Chinese)](docs/android-install.md) |
 | 🌐 **Web app** | A quick look or a demo | Open **[minglu-prime.github.io/jump-attack](https://minglu-prime.github.io/jump-attack/)** in Safari on iPhone, then Share → Add to Home Screen to run it full screen |
 | 📱 **Expo Go cloud build** | Daily use without a computer | Sign in to Expo Go with your Expo account and open `exp://u.expo.dev/589a8a7c-8269-46a9-a6f1-a9fa25be2636?channel-name=main` |
 | 💻 **From your computer** | Changing code, trying a branch | See the collapsed section below |
 
-GitHub Actions updates the web app and Expo Go cloud build whenever code is merged into `main`. The current APK uses the `preview` channel and does not automatically follow `main`. APK version: 1.0.0, about 116 MB. Expo lists build retention until **2026-12-14**; a new download must be provided if the link expires.
+GitHub Actions updates the web app and Expo Go cloud build whenever code is merged into `main`. The current APK uses the `preview` channel and does not automatically follow `main`. APK version: 1.0.0, about 143 MB. Expo lists build retention until **2026-12-15**; a new download must be provided if the link expires.
 
 **First use**: save your body mass, standing reach and dunk goal under Me → enter a test from Home and type results or import a video → review the dunk diagnosis, choose a training plan and log today's session.
 

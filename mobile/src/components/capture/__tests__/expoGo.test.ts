@@ -3,6 +3,7 @@ import Constants, { ExecutionEnvironment } from 'expo-constants';
 import pkg from '../../../../package.json';
 
 import Capture from '@/app/measure/capture';
+import VbtReplay from '@/app/vbt/replay';
 import { loadVisionCamera } from '@/media/nativeCamera';
 
 /**
@@ -50,4 +51,5 @@ it('never loads VisionCamera inside Expo Go', () => {
 
 it('loads the capture screen', () => {
   expect(Capture).toBeInstanceOf(Function);
+  expect(VbtReplay).toBeInstanceOf(Function);
 });

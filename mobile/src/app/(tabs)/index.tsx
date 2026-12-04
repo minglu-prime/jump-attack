@@ -34,7 +34,7 @@ type Goal = { diagnosis: DunkDiagnosis; state: DayState; attempts: AttemptSummar
 /** Leads with how far the athlete is from dunking; every module below serves that. */
 export default function Home() {
   const db = useSQLiteContext();
-  const { current } = useAthlete();
+  const { current, error: athleteError, reload: reloadAthlete } = useAthlete();
   const topEdges = useTabTopEdges();
   const demo = useDemoActions();
   const [goal, setGoal] = useState<Goal | null>(null);
@@ -92,10 +92,11 @@ export default function Home() {
     }
   }
 
+  const shownError = athleteError ?? error;
   return (
     <SafeAreaView style={styles.screen} edges={topEdges}>
       <ScrollView contentContainerStyle={styles.content}>
-        {error ? <LoadFailed title={tr('首页没加载出来')} error={error} onRetry={load} /> : !goal && <Loading />}
+        {shownError ? <LoadFailed title={tr('首页没加载出来')} error={shownError} onRetry={() => (athleteError ? void reloadAthlete() : void load())} /> : !goal && <Loading />}
         {goal && (
           <View style={styles.goal}>
             <ReachHero diagnosis={goal.diagnosis} standingReach={current?.standing_reach_cm ?? null} name={current?.name ?? ''} onSwitchAthlete={() => router.push('/me')} />

@@ -1,6 +1,6 @@
 import { useSQLiteContext } from 'expo-sqlite';
 import { useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Keyboard, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Button, Card } from '@/components/ui';
@@ -120,6 +120,7 @@ function CloudCard() {
   }
 
   async function submit(kind: 'in' | 'up') {
+    Keyboard.dismiss();
     setBusy(kind);
     setProblem(await (kind === 'in' ? sync.signIn : sync.signUp)(email, password));
     setBusy(null);

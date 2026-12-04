@@ -16,11 +16,11 @@
 
 ### 安卓手机：直接安装 APK
 
-1. 手机打开 **[APK 下载链接（1.0.0，约 116 MB）](https://expo.dev/artifacts/eas/9GMlqI86QM1wnT8yYxiGaRc8cn0KllQ6lZ3azELBWUc.apk)**，下载后按提示允许该浏览器安装应用，再安装 Jump Attack。无需 Expo Go、Google Play 或常开电脑。
+1. 手机打开 **[APK 下载链接（1.0.0，约 143 MB）](https://expo.dev/artifacts/eas/wu10IYV8sd7gTaDn_2e_k9ymnRmiE-RkfEwvrDg4Dj8.apk)**，下载后按提示允许该浏览器安装应用，再安装 Jump Attack。无需 Expo Go、Google Play 或常开电脑。
 2. 在「我的」填写体重、站立摸高和扣篮目标并保存，再从首页做测试、查看诊断、选择训练计划并记录今日训练。
 3. 已有记录时，通过「我的 → 数据备份与同步」恢复。先备份当前记录，恢复会替换它们；录像文件不在备份内，需要另存。
 
-Expo 标注此构建保留至 **2026-12-14**。当前 APK 使用 `preview` 渠道，不随 `main` 自动更新；新版应使用同一签名覆盖安装，更新前先备份。[扫码、迁移和详细安装说明](../docs/android-install.md)。
+Expo 标注此构建保留至 **2026-12-15**。当前 APK 使用 `preview` 渠道，不随 `main` 自动更新；新版应使用同一签名覆盖安装，更新前先备份。[扫码、迁移和详细安装说明](../docs/android-install.md)。
 
 ### 电脑开发：用 Expo Go 扫码
 

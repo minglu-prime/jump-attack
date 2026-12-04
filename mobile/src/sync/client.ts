@@ -18,7 +18,7 @@ export function getSupabase(): SupabaseClient | null {
 
 /** Supabase's English auth errors, in the words the rest of the app uses. */
 export function authProblem(message: string): string {
-  if (/invalid login credentials/i.test(message)) return tr('邮箱或密码不对。');
+  if (/invalid login credentials/i.test(message)) return tr('邮箱或密码不对；第一次用请点右边的「注册」。');
   if (/already registered|already exists/i.test(message)) return tr('这个邮箱已经注册过了，直接登录。');
   if (/password.*(at least|short|characters)/i.test(message)) return tr('密码至少 6 位。');
   if (/email.*not confirmed/i.test(message)) return tr('邮箱还没确认：去邮箱点一下确认链接，再回来登录。');

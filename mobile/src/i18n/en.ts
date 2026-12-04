@@ -1953,7 +1953,7 @@ export const en: Record<string, string> = {
   '今天状态差（恢复、CMJ 或热身速度偏低），这次成绩不计入进步趋势，也不拉低基线。': 'Rough day (recovery, CMJ or warm-up velocity low): this result doesn’t count toward your progress trend or lower your baseline.',
 
   // sync/client.ts
-  '邮箱或密码不对。': 'Wrong email or password.',
+  '邮箱或密码不对；第一次用请点右边的「注册」。': 'Wrong email or password. If this is your first time, tap Sign up on the right.',
   '这个邮箱已经注册过了，直接登录。': 'This email is already registered. Sign in instead.',
   '密码至少 6 位。': 'The password needs at least 6 characters.',
   '邮箱还没确认：去邮箱点一下确认链接，再回来登录。': 'Email not confirmed yet: open the confirmation link in your email, then come back and sign in.',
@@ -2130,6 +2130,7 @@ export const en: Record<string, string> = {
   '存到相册': 'Save to Photos',
   '分享视频': 'Share video',
   '网页版不能直接存入相册，请用分享/下载按钮保存。': 'Web version cannot save directly to Photos; use Share/Download instead.',
+  '当前版本不支持直接存入相册，请用分享/下载按钮保存，或更新安装包。': 'This build cannot save directly to Photos; use Share/Download instead, or update the app.',
   '没有相册写入权限，请在系统设置里允许本应用保存视频到相册。': 'No Photos write permission. Allow saving videos in system settings.',
   '存到相册失败：{p}': 'Failed to save to Photos: {p}',
   '发力': 'Drive',

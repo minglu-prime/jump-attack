@@ -58,7 +58,7 @@ const LangContext = createContext<LangContextValue | null>(null);
  * Lets the user switch language. Everything inside is remounted on a switch, so screens, headers and module-level
  * text all read the new language; the database and the signed-in account above it stay as they are.
  */
-export function LangProvider({ children }: { children: ReactNode }) {
+export function LangProvider({ children, remountChildren = true }: { children: ReactNode; remountChildren?: boolean }) {
   const [choice, setChoice] = useState<LangChoice>(storedChoice);
   const [lang, setLangState] = useState<Lang>(getLang);
 
@@ -78,7 +78,7 @@ export function LangProvider({ children }: { children: ReactNode }) {
   const value = useMemo(() => ({ lang, choice, choose }), [lang, choice, choose]);
   return (
     <LangContext.Provider value={value}>
-      <Fragment key={lang}>{children}</Fragment>
+      {remountChildren ? <Fragment key={lang}>{children}</Fragment> : children}
     </LangContext.Provider>
   );
 }

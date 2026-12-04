@@ -2,7 +2,7 @@ import type { Session } from '@supabase/supabase-js';
 import { useSQLiteContext } from 'expo-sqlite';
 import Storage from 'expo-sqlite/kv-store';
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, AppState, Platform } from 'react-native';
+import { Alert, AppState, Keyboard, Platform } from 'react-native';
 
 import { toISODate } from '@/domain/dates';
 import { tr } from '@/i18n';
@@ -47,7 +47,7 @@ const STATUS: Record<'nothing' | 'uploaded' | 'downloaded', string> = { nothing:
  * when the app opens and when it goes to the background. Does nothing until sync/config.ts is filled in.
  * After a restore it remounts its children (athletes, navigator, screens) so nothing shows stale data.
  */
-export function SyncProvider({ children }: { children: ReactNode }) {
+export function SyncProvider({ children, remountChildren = true }: { children: ReactNode; remountChildren?: boolean }) {
   const db = useSQLiteContext();
   const supabase = getSupabase();
   const [session, setSession] = useState<Session | null>(null);
@@ -60,6 +60,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   const userId = session?.user.id ?? null;
 
   const dataReplaced = useCallback(async () => {
+    Keyboard.dismiss();
     setEpoch((e) => e + 1);
   }, []);
 
@@ -159,7 +160,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
 
   return (
     <SyncContext.Provider value={value}>
-      <Fragment key={epoch}>{children}</Fragment>
+      {remountChildren ? <Fragment key={epoch}>{children}</Fragment> : children}
     </SyncContext.Provider>
   );
 }
