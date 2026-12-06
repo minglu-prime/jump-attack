@@ -886,7 +886,8 @@ export const de: Record<string, string> = {
   '可以点某一次把它去掉（比如起杠、放杠被误算），或直接回放和导出轨迹视频。': 'Tippe auf eine Wiederholung, um sie zu entfernen (z. B. versehentlich gezähltes Aus- oder Einhängen), oder spiele und exportiere das Bahnvideo.',
   '没自动认出移动中的杠铃片：手动拖动圆圈套住外侧杠铃片，双指缩放后点「开始分析」。': 'Bewegte Scheibe nicht automatisch erkannt: Kreis über die äußere Scheibe ziehen, mit zwei Fingern anpassen und „Analyse starten“ tippen.',
   '拖动圆圈套住外侧杠铃片，双指缩放，松手后会自动贴合杠铃片边缘。下面的进度条拖到这一组开始前。': 'Den Kreis über die äußere Scheibe ziehen und mit zwei Fingern anpassen; beim Loslassen rastet er am Rand ein. Den Fortschrittsbalken unten kurz vor den Satzbeginn ziehen.',
-  '载入后自动识别移动中的杠铃片并逐帧测速；如认偏可在结果页点「手动微调圆圈」。': 'Erkennt nach dem Laden automatisch die bewegte Scheibe und misst Bild für Bild; bei Abweichung auf der Ergebnisseite „Kreis manuell anpassen“ tippen.',
+  '载入后自动识别移动中的杠铃片并定位到起杠前；确认圆圈套准后点「开始分析」。': 'Erkennt nach dem Laden automatisch die bewegte Scheibe und springt kurz vor den Satzbeginn; Sitz des Kreises prüfen und „Analyse starten“ tippen.',
+  '已自动套住杠铃片并定位到起杠前，确认圈的位置无误点「开始分析」（也可直接拖动微调）。': 'Scheibe erkannt und kurz vor den Satzbeginn gesprungen: Sitzt der Kreis, „Analyse starten“ tippen (oder vorher per Ziehen feinjustieren).',
   '正在准备视频…': 'Video wird vorbereitet…',
   '视频 {detectedFps} fps，用慢动作拍的选拍摄帧率': 'Video {detectedFps} fps; bei Zeitlupe die Aufnahme-Bildrate wählen',
   '普通': 'Normal',
@@ -1458,6 +1459,8 @@ export const de: Record<string, string> = {
   // domain/jumpAnalysis.ts
   '脚在画面边上，可能出画了': 'Füße am Bildrand, eventuell aus dem Bild',
   '让人站在画面中间，起跳和落地都别出画': 'In der Bildmitte stehen und bei Absprung und Landung im Bild bleiben',
+  '脚底被遮挡或偏暗，按骨架预填了关键帧，默认未计入': 'Die Füße waren verdeckt oder zu dunkel; die Bilder wurden anhand des Skeletts vorausgefüllt und standardmäßig nicht gezählt',
+  '点开用 ±1 帧核对脚离地和落地，确认无误后点「核对过了，计入」': 'Aufklappen, mit ±1 Bild Absprung und Landung prüfen und dann „Geprüft, mitzählen“ tippen',
   '和这组其他跳差得太多，没算进均值': 'Weicht zu stark von den anderen Sprüngen ab, nicht im Schnitt',
   '逐帧核对一下；落地前别收腿，脚尖先着地、膝盖伸直': 'Bild für Bild prüfen. Vor der Landung die Beine nicht anziehen: Zehen zuerst, Knie gestreckt',
   '触地超过 250 ms，不是快速反弹': 'Bodenkontakt über 250 ms, kein schneller Rebound',

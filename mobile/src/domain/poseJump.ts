@@ -99,6 +99,10 @@ function legOf(p: Pose): number {
   return (dist(p[LM.leftHip], p[LM.leftAnkle]) + dist(p[LM.rightHip], p[LM.rightAnkle])) / 2;
 }
 
+function hipYOf(p: Pose): number {
+  return (p[LM.leftHip].y + p[LM.rightHip].y) / 2;
+}
+
 function quantile(xs: number[], q: number): number {
   const s = [...xs].sort((a, b) => a - b);
   return s[min(s.length - 1, max(0, round(q * (s.length - 1))))];
@@ -237,6 +241,22 @@ export function findPoseJumps(
     // Back from the first sample up to the last within `DOWN_LEG`: one between the two thresholds may be up already.
     let last = a - 1;
     while (last > 0 && lift[last] > DOWN_LEG && !up[last - 1]) last--;
+    // True ballistic jump check:
+    // 1. Feet must rise clearly above BOTH adjacent floor levels (rejects climbing up onto a box & monotonic depth walks).
+    const apexFootY = min(...known.slice(a, j + 1).map((q) => q.foot.y));
+    if (min(floor[last], floor[j + 1]) - apexFootY < DOWN_LEG * leg) continue;
+    // 2. Hips must also rise ballistically above the takeoff→landing hip chord (rejects flat-hip walking & foot glitches).
+    const hipA = hipYOf(known[last].p);
+    const hipB = hipYOf(known[j + 1].p);
+    const tA = known[last].t;
+    const tSpan = max(1e-6, known[j + 1].t - tA);
+    let maxHipLift = -Infinity;
+    for (let k = a; k <= j; k++) {
+      const u = (known[k].t - tA) / tSpan;
+      const baseHip = hipA + (hipB - hipA) * u;
+      maxHipLift = max(maxHipLift, (baseHip - hipYOf(known[k].p)) / leg);
+    }
+    if (maxHipLift < 0.045) continue;
     const flight: PoseFlight = {
       takeoff: { at: [known[last].frame, known[a].frame], spot: spotNear(last, -1) },
       landing: { at: [known[j].frame, known[j + 1].frame], spot: spotNear(j + 1, 1) },
@@ -281,4 +301,32 @@ export function splitAt(frames: number[], at: number): { forward: number[]; back
   if (!frames.length) return { forward: [], backward: [] };
   const k = frames.reduce((best, f, i) => (abs(f - at) < abs(frames[best] - at) ? i : best), 0);
   return { forward: frames.slice(k), backward: frames.slice(0, k + 1).reverse() };
+}
+
+/**
+ * Refines an occluded take-off / landing / touch-down event to ±1–2 frames from dense every-frame skeleton readings
+ * around the coarse bracket, used when foreground objects (e.g. kettlebells) or dark shoes hide the sole in the pixel strip.
+ */
+export function refinePoseEvent(
+  frames: PoseFrame[],
+  role: 'touchdown' | 'takeoff' | 'landing',
+  floorY: number,
+  leg: number,
+  target?: Pt | null,
+): number | null {
+  const track = unswap(pickAthlete(frames, target)).poses;
+  const known = track.flatMap((p, i) => (p ? [{ frame: frames[i].frame, lift: (floorY - lowestFoot(p).y) / leg }] : []));
+  if (known.length < 3) return null;
+  const midThr = (DOWN_LEG + AIR_LEG) / 2;
+  if (role === 'takeoff') {
+    let lastDown = -1;
+    for (let i = 0; i < known.length; i++) if (known[i].lift <= midThr) lastDown = i;
+    if (lastDown >= 0 && lastDown < known.length - 1) return known[lastDown + 1].frame;
+  } else {
+    const firstUp = known.findIndex((q) => q.lift > midThr);
+    if (firstUp >= 0) {
+      for (let i = firstUp + 1; i < known.length; i++) if (known[i].lift <= midThr) return known[i].frame;
+    }
+  }
+  return null;
 }

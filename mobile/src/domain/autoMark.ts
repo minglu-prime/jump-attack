@@ -130,33 +130,69 @@ export function analyseCoarse(
   kind: DetectKind,
   opts: CoarseOptions = {},
 ): { ok: true; plan: FinePlan } | { ok: false; problem: DetectProblem } {
-  const n = frames.length;
-  if (n < 8) return { ok: false, problem: 'no-jump' };
+  const n0 = frames.length;
+  if (n0 < 8) return { ok: false, problem: 'no-jump' };
   const { w, h } = req;
-  const step = n > 1 ? req.frames[1] - req.frames[0] : 1;
+  const pixels = w * h;
+  const step = n0 > 1 ? req.frames[1] - req.frames[0] : 1;
 
   // Where the athlete is: pixels that differ from the clip's median picture in more than one sample, each row's
   // brightness matched first so mains flicker doesn't drown the legs.
+  // Cap the noise sigma estimate at 8 grey levels so a continuously panning handheld camera can't push `thr` above 255.
   const bg = medianOf(frames);
   const norm = frames.map((f) => rowMatched(f, bg));
   const sigma = noiseSigma(norm, bg);
-  const thr = max(15, 4 * sigma);
-  const count = new Uint16Array(w * h);
-  for (const f of norm) for (let p = 0; p < w * h; p++) if (abs(f[p] - bg.data[p]) > thr) count[p]++;
-  const active = new Uint8Array(w * h);
-  let activeCount = 0;
-  for (let p = 0; p < w * h; p++)
-    if (count[p] >= 2) {
-      active[p] = 1;
-      activeCount++;
-    }
-  if (activeCount > 0.5 * w * h) return { ok: false, problem: 'shaky' };
+  const thr = max(15, 4 * min(sigma, 8));
+  const movedPerFrame = new Uint32Array(n0);
+  for (let k = 0; k < n0; k++) {
+    const f = norm[k];
+    let m = 0;
+    for (let p = 0; p < pixels; p++) if (abs(f[p] - bg.data[p]) > thr) m++;
+    movedPerFrame[k] = m;
+  }
+
+  // Self-filmed tripod clips often have a hand/body blocking the lens for a second at the very start or end.
+  // Trim outer-third occlusion bookends before checking whether the camera itself shook during the jump.
+  let trimFrom = 0;
+  let trimTo = n0 - 1;
+  const maxBookend = Math.floor(n0 / 3);
+  if (movedPerFrame[0] > 0.5 * pixels) {
+    let i = 0;
+    while (i < maxBookend && movedPerFrame[i] > 0.25 * pixels) i++;
+    trimFrom = i;
+  }
+  if (movedPerFrame[n0 - 1] > 0.5 * pixels) {
+    let j = n0 - 1;
+    while (j >= n0 - maxBookend && movedPerFrame[j] > 0.25 * pixels) j--;
+    trimTo = j;
+  }
+  if (trimTo - trimFrom + 1 < 8) return { ok: false, problem: 'shaky' };
+
+  // A stationary tripod with scattered background glare or someone walking past the lens for a split second
+  // should not abort as shaky; true camera shake moves >50% of pixels in at least 2 frames AND >= 6% of the clip.
+  const trimmedLen = trimTo - trimFrom + 1;
+  let shakyFrames = 0;
+  for (let k = trimFrom; k <= trimTo; k++) if (movedPerFrame[k] > 0.5 * pixels) shakyFrames++;
+  if (shakyFrames >= max(2, round(0.06 * trimmedLen))) return { ok: false, problem: 'shaky' };
+
+  const usedFrames = trimFrom === 0 && trimTo === n0 - 1 ? frames : frames.slice(trimFrom, trimTo + 1);
+  const usedReqFrames = trimFrom === 0 && trimTo === n0 - 1 ? req.frames : req.frames.slice(trimFrom, trimTo + 1);
+  const usedNorm = trimFrom === 0 && trimTo === n0 - 1 ? norm : norm.slice(trimFrom, trimTo + 1);
+  const n = usedFrames.length;
+
+  const count = new Uint16Array(pixels);
+  for (const f of usedNorm) for (let p = 0; p < pixels; p++) if (abs(f[p] - bg.data[p]) > thr) count[p]++;
+  const active = new Uint8Array(pixels);
+  for (let p = 0; p < pixels; p++) if (count[p] >= 2) active[p] = 1;
   const target = opts.target ? { x: (opts.target.x * w) / v.width, y: (opts.target.y * h) / v.height } : undefined;
   const person = keepPerson(active, w, h, target);
   if (!person) return { ok: false, problem: 'no-jump' };
   const { top, low } = person;
   const tall = low - top + 1;
   if (tall < 12) return { ok: false, problem: 'no-jump' };
+  // Walking all the way across the picture smears the active mask across the entire width (>85%): hand off to the skeleton
+  // instead of hallucinating a jump from a full-frame floor strip.
+  if (!opts.target && person.right - person.left + 1 > 0.85 * w) return { ok: false, problem: 'no-jump' };
 
   // The strip under the feet, in coarse pixels, wide enough that every row is mostly floor.
   const y0 = max(0, low - round(BAND_UP * tall));
@@ -182,14 +218,14 @@ export function analyseCoarse(
   xa = max(0, xa);
   xb = min(w - 1, xb);
   const band: Rect = { x: xa, y: y0, w: xb - xa + 1, h: y1 - y0 + 1 };
-  const strips = frames.map((f) => crop(f, band));
+  const strips = usedFrames.map((f) => crop(f, band));
 
   const samplesPerS = v.captureFps / step;
   const contact = contactSeries(strips, bareFloor(strips), 1, 3, 0);
   const flights = findFlights(contact, samplesPerS);
-  const first = req.frames[0];
-  const lastFrame = min(v.frames - 1, req.frames[n - 1] + step - 1);
-  const f = (k: number) => req.frames[max(0, min(n - 1, k))];
+  const first = usedReqFrames[0];
+  const lastFrame = min(v.frames - 1, usedReqFrames[n - 1] + step - 1);
+  const f = (k: number) => usedReqFrames[max(0, min(n - 1, k))];
   // Two samples either side, at the usual rate: the coarse pass can misjudge a sample next to the event. Sampling rebounds
   // twice as densely doesn't make it misjudge less. Rebounds push off the forefoot, whose mirror image on a glossy floor
   // a codec smears into the floor in the small coarse pictures, and the coarse pass then sees a take-off a sample or two
@@ -210,8 +246,8 @@ export function analyseCoarse(
       if (p === 0 || (fl.from - p - 1) / samplesPerS > MAX_CONTACT_S) continue;
       touchdown = around(p - 1, p);
     }
-    const a = req.frames[fl.from];
-    const b = req.frames[fl.to];
+    const a = usedReqFrames[fl.from];
+    const b = usedReqFrames[fl.to];
     jumps.push({
       ...(touchdown ? { touchdown } : {}),
       takeoff: around(fl.from - 1, fl.from),
@@ -272,6 +308,8 @@ export type PoseEventPlan = {
   request: FrameRequest;
   eps: number;
   edge: FinePlan['edge'];
+  /** Bracket midpoint from the skeleton pass, used when feet are occluded in the pixel strip and `poseFallback` is enabled. */
+  fallback: number;
 };
 
 export type PosePlan = { kind: DetectKind; captureFps: number; events: PoseEventPlan[] };
@@ -308,6 +346,7 @@ export function planFromPose(v: VideoInfo, flights: PoseFlight[], kind: DetectKi
         // A foot is down when it reaches within a pixel or so (≈ 3 mm) of where it stood, as in the coarse pass's plan.
         eps: max(1, round(tall * scale * 0.0015)),
         edge: { left: rect.x <= 0, right: rect.x + rect.w >= v.width },
+        fallback: round((e.at[0] + e.at[1]) / 2),
       });
     }
   });
@@ -336,9 +375,13 @@ function stripAt(v: VideoInfo, spot: Spot): { rect: Rect; tall: number } {
  * frame after the last one on the ground, landing and touch-down the first frame back on it. `frames[i]` are the
  * frames `plan.events[i].request` asked for.
  */
-export function analysePoseFine(plan: PosePlan, frames: Grey[][]): { ok: true; jumps: DetectedJump[] } | { ok: false; problem: DetectProblem } {
+export function analysePoseFine(
+  plan: PosePlan,
+  frames: Grey[][],
+  opts: { poseFallback?: boolean; fallbacks?: Map<string, number> } = {},
+): { ok: true; jumps: DetectedJump[] } | { ok: false; problem: DetectProblem } {
   const hold = max(3, round(FINE_HOLD_S * plan.captureFps));
-  const timed = new Map<number, { touchdown?: number; takeoff?: number; landing?: number; edge: boolean }>();
+  const timed = new Map<number, { touchdown?: number; takeoff?: number; landing?: number; edge: boolean; poseOnly: boolean }>();
   let unsure = false;
   plan.events.forEach((e, i) => {
     const got = frames[i];
@@ -355,9 +398,15 @@ export function analysePoseFine(plan: PosePlan, frames: Grey[][]): { ok: true; j
       const firstDown = firstUp < 0 ? -1 : seq.indexOf(true, firstUp);
       if (firstDown >= 0) at = e.window.from + firstDown;
     }
-    const j = timed.get(e.jump) ?? { edge: false };
-    if (at == null) unsure = true;
-    else {
+    const j = timed.get(e.jump) ?? { edge: false, poseOnly: false };
+    if (at == null) {
+      if (opts.poseFallback) {
+        j[e.role] = opts.fallbacks?.get(`${e.jump}:${e.role}`) ?? e.fallback;
+        j.poseOnly = true;
+      } else {
+        unsure = true;
+      }
+    } else {
       j[e.role] = at;
       // The frame with the foot on the ground next to the event: before a take-off, at a landing or touch-down.
       const down = e.role === 'takeoff' ? at - 1 : at;
@@ -370,7 +419,8 @@ export function analysePoseFine(plan: PosePlan, frames: Grey[][]): { ok: true; j
     if (j.takeoff == null || j.landing == null || (plan.kind === 'drop' && j.touchdown == null)) continue;
     const flightS = (j.landing - j.takeoff) / plan.captureFps;
     if (flightS < MIN_FLIGHT_S || flightS > MAX_FLIGHT_S) continue;
-    const tagged = j.edge ? { flags: ['edge' as const] } : {};
+    const flags: DetectorFlag[] = [...(j.edge ? (['edge'] as const) : []), ...(j.poseOnly ? (['pose-only'] as const) : [])];
+    const tagged = flags.length ? { flags } : {};
     if (plan.kind === 'drop') {
       const contactS = (j.takeoff - j.touchdown!) / plan.captureFps;
       if (contactS < MIN_CONTACT_S || contactS > MAX_CONTACT_S) {
