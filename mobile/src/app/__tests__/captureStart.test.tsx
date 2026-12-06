@@ -106,7 +106,7 @@ it('tracks the VBT clip imported from the start screen, and closes it like the j
   mockParams = { lift: 'vbt_squat', session: 'set-1', load: '120' };
   const r = await render(<TrackSet />);
   await press(r.root, '从相册导入视频');
-  expect(texts(r.root)).toContain('载入后自动识别移动中的杠铃片并逐帧测速；如认偏可在结果页点「手动微调圆圈」。');
+  expect(texts(r.root)).toContain('载入后自动识别移动中的杠铃片并定位到起杠前；确认圆圈套准后点「开始分析」。');
   await act(async () => r.unmount());
 
   const again = await render(<TrackSet />);

@@ -20,19 +20,19 @@ function smooth(d: number): number {
 function drawPlate(
   X: number,
   Y: number,
-  p: { x: number; y: number; turn: number; r?: number; gripHoles?: boolean; dark?: boolean },
+  p: { x: number; y: number; turn: number; r?: number; aspect?: number; gripHoles?: boolean; dark?: boolean },
   bg: number,
 ): number {
   const rad = p.r ?? R;
+  const rx = rad * (p.aspect ?? 1);
   const dx = X - p.x;
   const dy = Y - p.y;
-  const r = Math.hypot(dx, dy);
-  if (r > rad + 1) return bg;
+  const q = Math.hypot(dx / rx, dy / rad);
+  if (q > 1 + 1.5 / rx) return bg;
   const c = Math.cos(-p.turn);
   const s = Math.sin(-p.turn);
-  const u = (dx * c - dy * s) / rad;
-  const v = (dx * s + dy * c) / rad;
-  const q = r / rad;
+  const u = (dx / rx) * c - (dy / rad) * s;
+  const v = (dx / rx) * s + (dy / rad) * c;
   // Commercial gym plates often have 3 elongated grip cutouts through which the background shows.
   if (p.gripHoles && q > 0.44 && q < 0.74) {
     const ang = ((Math.atan2(v, u) % ((2 * Math.PI) / 3)) + (2 * Math.PI) / 3) % ((2 * Math.PI) / 3);
@@ -46,7 +46,7 @@ function drawPlate(
   if (u > 0.15 && u < 0.6 && v > 0.35 && v < 0.55) g += (p.dark ? 80 : 150) * smooth(Math.min(u - 0.15, 0.6 - u, v - 0.35, 0.55 - v) * rad);
   g += 120 * smooth((0.24 - q) * rad); // steel hub
   g -= 150 * smooth((0.115 - q) * rad); // the sleeve's hole
-  const inPlate = smooth((1 - q) * rad);
+  const inPlate = smooth((1 - q) * Math.min(rx, rad));
   return bg * (1 - inPlate) + g * inPlate;
 }
 
@@ -61,12 +61,21 @@ type RunOpts = {
   frameDt: number;
   fps: number;
   auto?: boolean;
+  autoDetectOnly?: boolean;
   pixelAt?: (X: number, Y: number, t: number) => number;
 };
 
 /** Runs the page on a video of `duration` s whose frames are `frameDt` apart, the file saying `fps`. */
-async function runTracker(path: Path, opts: RunOpts): Promise<{ done: Msg; msgs: Msg[] }> {
-  const html = barTrackerHtml({ video: 'clip.mp4', fps: opts.fps, accent: '#fff', bg: '#000', text: '#fff', muted: '#999' });
+async function runTracker(path: Path, opts: RunOpts): Promise<{ done: Msg | null; msgs: Msg[] }> {
+  const html = barTrackerHtml({
+    video: 'clip.mp4',
+    fps: opts.fps,
+    accent: '#fff',
+    bg: '#000',
+    text: '#fff',
+    muted: '#999',
+    autoDetect: opts.autoDetectOnly,
+  });
   const script = html.match(/<script>([\s\S]*)<\/script>/)![1];
   const msgs: Msg[] = [];
 
@@ -185,6 +194,11 @@ async function runTracker(path: Path, opts: RunOpts): Promise<{ done: Msg; msgs:
     return m;
   };
   await until('ready');
+  if (opts.autoDetectOnly) {
+    await until('detected');
+    await new Promise((r) => setTimeout(r, 20));
+    return { done: msgs.find((m) => m.type === 'done') ?? null, msgs };
+  }
   if (opts.auto) {
     window.autoDetectAndTrack(opts.fps);
   } else {
@@ -214,8 +228,8 @@ describe('bar tracker page', () => {
       return { x: 200 + 4 * depth, y: 260 + 200 * depth, turn: (20 * Math.PI * depth) / 180 };
     };
     const { done } = await runTracker(path, { duration: 2.8, frameDt: 1 / 30, fps: 30 });
-    expect(done.lost).toBe(false);
-    const e = errors(done, path);
+    expect(done!.lost).toBe(false);
+    const e = errors(done!, path);
     expect(e.every((s) => s.c >= 0.5)).toBe(true);
     // The error at the start is where the circle sits on the plate; what moves the speeds is how it changes. 0.6 px
     // of 200 is 0.3 % of the travel.
@@ -240,8 +254,8 @@ describe('bar tracker page', () => {
       return { x: 240, y: y0 - d, turn: 0 };
     };
     const { done } = await runTracker(path, { duration: 1.6, frameDt: 1 / 15, fps: 30 });
-    expect(done.lost).toBe(false);
-    const e = errors(done, path);
+    expect(done!.lost).toBe(false);
+    const e = errors(done!, path);
     const after = e.filter((s) => s.t > 0.9);
     expect(after.length).toBeGreaterThan(5);
     expect(after.every((s) => s.c >= 0.5 && Math.abs(s.ey - e[0].ey) < 1)).toBe(true);
@@ -264,9 +278,9 @@ describe('bar tracker page', () => {
     expect(detected?.found).toBe(true);
     // Locked onto the moving plate at (300, 220), not the static rack plate at (115, 450).
     expect(Math.hypot(detected!.circle.x - 300, detected!.circle.y - 220)).toBeLessThan(8);
-    expect(done.lost).toBe(false);
-    expect(Math.abs(done.diameter / 110 - 1)).toBeLessThan(0.08);
-    const e = errors(done, path);
+    expect(done!.lost).toBe(false);
+    expect(Math.abs(done!.diameter / 110 - 1)).toBeLessThan(0.08);
+    const e = errors(done!, path);
     const confident = e.filter((s) => s.c >= 0.5);
     expect(confident.length).toBeGreaterThan(e.length * 0.9);
     const e0 = confident[0].ey;
@@ -284,9 +298,79 @@ describe('bar tracker page', () => {
       return picture(X, Y, path(t));
     };
     const { done } = await runTracker(path, { duration: 2.4, frameDt: 1 / 30, fps: 30, pixelAt });
-    expect(done.lost).toBe(false);
-    const after = errors(done, path).filter((s) => s.t > 1.25);
+    expect(done!.lost).toBe(false);
+    const after = errors(done!, path).filter((s) => s.t > 1.25);
     expect(after.length).toBeGreaterThan(20);
     expect(after.every((s) => s.c >= 0.5 && Math.abs(s.ey) < 2)).toBe(true);
+  });
+
+  it('auto-detects an angled elliptical plate in an uncut clip (>10s) amid round storage plates and pauses on the setup frame', async () => {
+    // Uncut 14 s clip: bar sits racked at (390, 210) for 0..9 s, walks out to (245, 225) by 10.2 s, then squats at 10.8..13.2 s.
+    // Meanwhile three crisp face-on storage plates sit motionless on the rack and small circular bolts litter the uprights.
+    const path: Path = (t) => {
+      if (t < 9.0) return { x: 390, y: 210, turn: 0 };
+      if (t < 10.2) {
+        const u = (t - 9.0) / 1.2;
+        return { x: 390 + (245 - 390) * u, y: 210 + 15 * u, turn: 0 };
+      }
+      const depth =
+        t < 10.8 ? 0 : t < 11.9 ? (1 - Math.cos((Math.PI * (t - 10.8)) / 1.1)) / 2 : t < 13.0 ? (1 + Math.cos((Math.PI * (t - 11.9)) / 1.1)) / 2 : 0;
+      return { x: 245, y: 225 + 195 * depth, turn: (12 * Math.PI * depth) / 180 };
+    };
+    const bolts = Array.from({ length: 12 }, (_, i) => ({ x: 365, y: 120 + i * 38, r: 9 }));
+    const pixelAt = (X: number, Y: number, t: number) => {
+      let g = 130 + 18 * Math.sin(X / 41) * Math.cos(Y / 47);
+      for (const b of bolts) {
+        const d = Math.hypot(X - b.x, Y - b.y);
+        if (d < b.r + 1) g = g * (1 - smooth(b.r - d)) + 25 * smooth(b.r - d);
+      }
+      // Three round stationary storage plates on the weight horns.
+      g = drawPlate(X, Y, { x: 340, y: 390, turn: 0, r: 52 }, g);
+      g = drawPlate(X, Y, { x: 340, y: 510, turn: 0.4, r: 56 }, g);
+      g = drawPlate(X, Y, { x: 110, y: 540, turn: -0.3, r: 54 }, g);
+      // Moving barbell plate filmed at ~42° angle (rx = 0.72 * ry).
+      const p = path(t);
+      return drawPlate(X, Y, { ...p, r: 58, aspect: 0.72 }, g);
+    };
+    const { done, msgs } = await runTracker(path, { duration: 14.0, frameDt: 1 / 30, fps: 30, autoDetectOnly: true, pixelAt });
+    expect(done).toBeNull(); // Pauses on setup frame instead of auto-running tracking!
+    const detected = msgs.find((m) => m.type === 'detected');
+    expect(detected?.found).toBe(true);
+    expect(detected!.startTime).toBeGreaterThanOrEqual(9.8);
+    expect(detected!.startTime).toBeLessThanOrEqual(11.0);
+    expect(Math.hypot(detected!.circle.x - 245, detected!.circle.y - 225)).toBeLessThan(12);
+    expect(Math.abs(detected!.circle.r * 2 - 116) / 116).toBeLessThan(0.1);
+  });
+
+  it('keeps tracking an explosive power-clean pull without jumping sideways onto an identical rack plate', async () => {
+    // Explosive pull at >2.1 m/s (560 px/s, ~22 px/frame with S-pull curve) passing right next to an identical static plate on the rack.
+    const path: Path = (t) => {
+      if (t < 0.35) return { x: 220, y: 500, turn: 0 };
+      if (t < 0.80) {
+        const u = (t - 0.35) / 0.45;
+        const s = u < 0.5 ? 2 * u * u : 1 - 2 * (1 - u) * (1 - u);
+        return { x: 220 + 18 * Math.sin(Math.PI * u), y: 500 - 250 * s, turn: 0.35 * s };
+      }
+      return { x: 220, y: 250, turn: 0.35 };
+    };
+    const pixelAt = (X: number, Y: number, t: number) => {
+      let g = 132 + 16 * Math.sin(X / 33) * Math.cos(Y / 49);
+      // Identical plate parked just 115 px to the right at mid-pull height.
+      g = drawPlate(X, Y, { x: 335, y: 365, turn: 0.15, r: R }, g);
+      const p = path(t);
+      // Motion blur during peak pull (0.50..0.66 s) lowers sharpness, tempting wide coarseLook to jump to the sharp static plate at x=335.
+      if (t >= 0.50 && t <= 0.66) {
+        return (
+          (drawPlate(X, Y - 7, p, g) + drawPlate(X, Y, p, g) + drawPlate(X, Y + 7, p, g)) / 3
+        );
+      }
+      return drawPlate(X, Y, p, g);
+    };
+    const { done } = await runTracker(path, { duration: 1.2, frameDt: 1 / 30, fps: 30, pixelAt });
+    expect(done!.lost).toBe(false);
+    const e = errors(done!, path);
+    const lockOut = e.filter((s) => s.t > 0.85);
+    expect(lockOut.length).toBeGreaterThan(5);
+    expect(lockOut.every((s) => Math.abs(s.ex) < 6 && Math.abs(s.ey) < 6)).toBe(true);
   });
 });
