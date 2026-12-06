@@ -886,7 +886,8 @@ export const en: Record<string, string> = {
   '可以点某一次把它去掉（比如起杠、放杠被误算），或直接回放和导出轨迹视频。': 'Tap a rep to remove it (e.g. unracking or racking counted by mistake), or replay and export the bar-path video.',
   '没自动认出移动中的杠铃片：手动拖动圆圈套住外侧杠铃片，双指缩放后点「开始分析」。': 'Couldn’t auto-detect the moving plate: drag the circle over the outer plate, pinch to size it, and tap “Start analysis”.',
   '拖动圆圈套住外侧杠铃片，双指缩放，松手后会自动贴合杠铃片边缘。下面的进度条拖到这一组开始前。': 'Drag the circle over the outer plate and pinch to size it; it snaps to the edge when you let go. Drag the progress bar below to just before the set starts.',
-  '载入后自动识别移动中的杠铃片并逐帧测速；如认偏可在结果页点「手动微调圆圈」。': 'Automatically detects the moving plate and measures velocity once loaded; if off, tap “Adjust circle manually” on the results screen.',
+  '载入后自动识别移动中的杠铃片并定位到起杠前；确认圆圈套准后点「开始分析」。': 'Automatically detects the moving plate and seeks just before the set; confirm the circle placement and tap “Start analysis”.',
+  '已自动套住杠铃片并定位到起杠前，确认圈的位置无误点「开始分析」（也可直接拖动微调）。': 'Locked onto the plate just before the set: tap “Start analysis” if the circle looks right, or drag to fine-tune it first.',
   '正在准备视频…': 'Preparing the video…',
   '视频 {detectedFps} fps，用慢动作拍的选拍摄帧率': 'Video {detectedFps} fps; if filmed in slow motion, pick the capture frame rate',
   '普通': 'Normal',
@@ -1458,6 +1459,8 @@ export const en: Record<string, string> = {
   // domain/jumpAnalysis.ts
   '脚在画面边上，可能出画了': 'Feet at the edge of the frame, may have left it',
   '让人站在画面中间，起跳和落地都别出画': 'Stand in the middle of the frame and stay in it for take-off and landing',
+  '脚底被遮挡或偏暗，按骨架预填了关键帧，默认未计入': 'Feet were hidden or too dark, so marks were prefilled from the skeleton and left out by default',
+  '点开用 ±1 帧核对脚离地和落地，确认无误后点「核对过了，计入」': 'Open and nudge ±1 frame to check take-off and landing, then tap “Checked, count it”',
   '和这组其他跳差得太多，没算进均值': 'Too far off the other jumps in this set, left out of the average',
   '逐帧核对一下；落地前别收腿，脚尖先着地、膝盖伸直': 'Check it frame by frame. Don’t tuck your legs before landing: toes first, knees straight',
   '触地超过 250 ms，不是快速反弹': 'Contact over 250 ms: not a fast rebound',

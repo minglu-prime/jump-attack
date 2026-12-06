@@ -23,8 +23,8 @@ type Msg =
 export type ClipInfo = { duration: number; width: number; height: number };
 
 export type PoseReaderHandle = {
-  /** The frames in the order given, following the athlete from `at` (video px) in the first; stops where it loses them. */
-  follow: (frames: number[], at: Pt, onProgress?: (done: number) => void) => Promise<WireFrame[]>;
+  /** The frames in the order given, following the athlete from `at` (video px) in the first; stops where it loses them unless `keepGoing` is set. */
+  follow: (frames: number[], at: Pt, onProgress?: (done: number) => void, opts?: { keepGoing?: boolean }) => Promise<WireFrame[]>;
   /** Each frame read in its own square. */
   crops: (frames: number[], squares: Square[], onProgress?: (done: number) => void) => Promise<WireFrame[]>;
   /** Everyone in each frame, searched for across the whole picture (slower): where to start following when nobody tapped. */
@@ -110,7 +110,7 @@ export const PoseReader = forwardRef<PoseReaderHandle, { uri: string; fileFps: n
     }
 
     useImperativeHandle(ref, () => ({
-      follow: (frames, at, onProgress) => ask('follow', { frames, at }, onProgress),
+      follow: (frames, at, onProgress, opts) => ask('follow', { frames, at, ...(opts?.keepGoing ? { keepGoing: true } : {}) }, onProgress),
       crops: (frames, squares, onProgress) => ask('crops', { frames, crops: squares }, onProgress),
       everyone: (frames, onProgress) => ask('everyone', { frames }, onProgress),
     }));

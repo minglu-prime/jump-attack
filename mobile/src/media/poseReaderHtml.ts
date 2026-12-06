@@ -126,18 +126,23 @@ ${POSE_SHARED_JS}
    * miss a sudden move.
    */
   async function follow(req) {
-    var tr = new POSE.Tracker(req.at, 0), out = new Batch(req.id);
+    var tr = new POSE.Tracker(req.at, 0), out = new Batch(req.id), everFound = false;
     for (var i = 0; i < req.frames.length; i++) {
       var f = req.frames[i];
+      // When req.keepGoing is set (multi-jump / uncut clips), keep probing every 2nd coarse frame full-frame
+      // after a long miss so later jumps are re-locked instead of aborting the rest of the clip.
+      if (req.keepGoing && tr.misses > 6 && (i & 1) === 1) continue;
       var t = await seekFrame(f, req.fps);
       var crop = tr.len && tr.misses < 2 ? tr.crop(f, W, H) : null;
       var people = await read(crop);
       var athlete = tr.update(f, people, W, H);
+      if (athlete) everFound = true;
       out.add([f, t].concat(people));
       if (i % 2 === 0) preview(crop || { x: 0, y: 0, s: 0 }, athlete);
-      if (tr.misses > 4) { out.flush(); post({ type: 'lost', id: req.id, frame: f }); break; }
+      if (!req.keepGoing && tr.misses > 4) { out.flush(); post({ type: 'lost', id: req.id, frame: f }); break; }
     }
     out.flush();
+    if (req.keepGoing && !everFound) post({ type: 'lost', id: req.id, frame: req.frames[req.frames.length - 1] });
     post({ type: 'done', id: req.id });
   }
 

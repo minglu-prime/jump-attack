@@ -94,6 +94,7 @@ export default function TrackSet() {
   const [stage, setStage] = useState<{ page: string; dir: string } | null>(null);
   const [manualMode, setManualMode] = useState(false);
   const [autoFailed, setAutoFailed] = useState(false);
+  const [autoLocked, setAutoLocked] = useState(false);
   const [ready, setReady] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
@@ -147,7 +148,7 @@ export default function TrackSet() {
           bg: colors.bg,
           text: colors.text,
           muted: colors.textMuted,
-          autoTrack: !manualMode,
+          autoDetect: !manualMode,
         }),
       )
         .then((s) => !gone && setStage(s))
@@ -213,6 +214,7 @@ export default function TrackSet() {
     setStage(null);
     setManualMode(false);
     setAutoFailed(false);
+    setAutoLocked(false);
     setReady(false);
     setDetecting(false);
     setProgress(null);
@@ -252,13 +254,15 @@ export default function TrackSet() {
     else if (m.type === 'detecting') {
       setDetecting(true);
       setAutoFailed(false);
+      setAutoLocked(false);
     } else if (m.type === 'detected') {
       setDetecting(false);
       if (!m.found) {
         setAutoFailed(true);
+        setAutoLocked(false);
         setManualMode(true);
       } else {
-        setProgress(0);
+        setAutoLocked(true);
       }
     } else if (m.type === 'progress') setProgress(m.done);
     else if (m.type === 'error') {
@@ -285,6 +289,7 @@ export default function TrackSet() {
     setProgress(null);
     setDetecting(false);
     setAutoFailed(false);
+    setAutoLocked(false);
     setManualMode(true);
     setReady(false);
     setStage(null);
@@ -409,9 +414,11 @@ export default function TrackSet() {
             ? tr('可以点某一次把它去掉（比如起杠、放杠被误算），或直接回放和导出轨迹视频。')
             : autoFailed
               ? tr('没自动认出移动中的杠铃片：手动拖动圆圈套住外侧杠铃片，双指缩放后点「开始分析」。')
-              : manualMode
-                ? tr('拖动圆圈套住外侧杠铃片，双指缩放，松手后会自动贴合杠铃片边缘。下面的进度条拖到这一组开始前。')
-                : tr('载入后自动识别移动中的杠铃片并逐帧测速；如认偏可在结果页点「手动微调圆圈」。')}
+              : autoLocked
+                ? tr('已自动套住杠铃片并定位到起杠前，确认圈的位置无误点「开始分析」（也可直接拖动微调）。')
+                : manualMode
+                  ? tr('拖动圆圈套住外侧杠铃片，双指缩放，松手后会自动贴合杠铃片边缘。下面的进度条拖到这一组开始前。')
+                  : tr('载入后自动识别移动中的杠铃片并定位到起杠前；确认圆圈套准后点「开始分析」。')}
         </Text>
 
         {analysis && overlay ? (

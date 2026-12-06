@@ -353,3 +353,25 @@ it('writes the measured speed and linked trial_id back into set_log when launche
   expect(logged.trial_id).toBeGreaterThan(0);
   await act(async () => r.unmount());
 });
+
+it('pauses on the setup frame after auto-detecting the plate so the athlete can confirm before starting tracking', async () => {
+  let r!: ReactTestRenderer;
+  await act(async () => {
+    r = create(<TrackSet />);
+  });
+  await press(r.root, '从相册导入视频');
+  await send({ type: 'ready', duration: 12, width: 720, height: 1280 });
+  await send({ type: 'detecting' });
+  expect(texts(r.root)).toContain('正在自动识别杠铃片');
+  await send({ type: 'detected', found: true, startTime: 3.2, circle: { x: 340, y: 420, r: 96, rx: 74, ry: 96, tilt: 0 } });
+
+  // Must stay in setup preview (not auto-start tracking) with "开始分析" enabled!
+  const t = texts(r.root);
+  expect(t).not.toContain('正在逐帧跟踪');
+  expect(t).toContain('已自动套住杠铃片');
+  expect(pressable(r.root, '开始分析').props.disabled).toBeFalsy();
+
+  await press(r.root, '开始分析');
+  expect(mockWeb.inject).toHaveBeenCalledWith('window.startTrack(60); true;');
+  await act(async () => r.unmount());
+});

@@ -26,8 +26,8 @@ export type AnalysisKind = 'jump' | 'drop' | 'repeat';
 /** Frames of one jump, in the clip's file frames. `flags` are what the detector saw (see `JumpFlag`). */
 export type JumpEvents = { takeoff: number; landing: number; touchdown?: number; flags?: DetectorFlag[] };
 
-/** What the detector itself can see: a foot at the edge of the picture may have left it. */
-export type DetectorFlag = 'edge';
+/** What the detector itself can see: a foot at the edge of the picture may have left it, or feet were occluded so timing fell back to the skeleton. */
+export type DetectorFlag = 'edge' | 'pose-only';
 
 export type JumpFlag =
   | DetectorFlag
@@ -39,7 +39,7 @@ export type JumpFlag =
   | 'low-fps';
 
 /** Flags that leave a jump out of the summary unless the athlete keeps it. */
-const EXCLUDING: JumpFlag[] = ['edge', 'outlier'];
+const EXCLUDING: JumpFlag[] = ['edge', 'outlier', 'pose-only'];
 
 /**
  * A rebound with contact longer than this uses the slow stretch-shortening cycle (Schmidtbleicher 1992), which RSI
@@ -53,6 +53,7 @@ export const MAX_FRAME_ERROR_CM = 1;
 
 export const FLAG_TEXT: Record<JumpFlag, { what: string; advice: string }> = localized({
   edge: { what: '脚在画面边上，可能出画了', advice: '让人站在画面中间，起跳和落地都别出画' },
+  'pose-only': { what: '脚底被遮挡或偏暗，按骨架预填了关键帧，默认未计入', advice: '点开用 ±1 帧核对脚离地和落地，确认无误后点「核对过了，计入」' },
   outlier: { what: '和这组其他跳差得太多，没算进均值', advice: '逐帧核对一下；落地前别收腿，脚尖先着地、膝盖伸直' },
   'slow-contact': { what: '触地超过 250 ms，不是快速反弹', advice: '触地要短：脚一碰地就弹起，别蹲下去' },
   'low-fps': { what: '帧率低，一帧就差 1 cm 以上', advice: '用慢动作（240 fps）拍' },

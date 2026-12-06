@@ -270,6 +270,58 @@ describe('automatic take-off and landing', () => {
     const r = detect(defaultScene('cmj', { takeoffS: 9, durationS: 2 }));
     expect(r).toEqual({ ok: false, problem: 'no-jump' });
   });
+
+  it('does not misclassify a stationary tripod clip with scattered background motion (>50% active union) as shaky', () => {
+    const o = defaultScene('cmj', { shadow: 0.4 });
+    const video = { width: o.width, height: o.height, frames: Math.floor(o.durationS * o.fps), captureFps: o.fps };
+    const req = coarseRequest(video);
+    const frames = req.frames.map((f, idx) => {
+      const img = renderScene(o, f, req.rect, req.w, req.h);
+      // Moving background light patches sweeping the upper/right background across time: their UNION covers >55% of the picture,
+      // yet each single frame changes <20% of pixels, so the camera is stationary and the jump is still detected.
+      const bandY = (idx * 7) % Math.max(1, Math.floor(req.h * 0.52) - 12);
+      for (let y = bandY; y < bandY + 12; y++) {
+        for (let x = 0; x < req.w; x++) {
+          img.data[y * req.w + x] = (x + y) % 2 ? 240 : 15;
+        }
+      }
+      return img;
+    });
+    const c = analyseCoarse(video, req, frames, 'jump', { target: { x: (-160 - o.originX) / o.mmPerPx, y: o.floorRow - 120 } });
+    expect(c).not.toEqual({ ok: false, problem: 'shaky' });
+    expect(c.ok).toBe(true);
+  });
+
+  it('trims textured lens-occlusion bookends at the start/end of an uncut tripod clip instead of failing as shaky', () => {
+    const o = defaultScene('cmj', { durationS: 4, takeoffS: 1.8, flightS: 0.5, shadow: 0.4 });
+    const video = { width: o.width, height: o.height, frames: Math.floor(o.durationS * o.fps), captureFps: o.fps };
+    const req = coarseRequest(video);
+    const frames = req.frames.map((f, idx) => {
+      // First 5 and last 5 coarse samples have a textured hand covering the lens (>80% of pixels changed).
+      if (idx < 5 || idx >= req.frames.length - 5) {
+        const data = new Uint8Array(req.w * req.h);
+        for (let y = 0; y < req.h; y++) for (let x = 0; x < req.w; x++) data[y * req.w + x] = ((x >> 2) + (y >> 2)) % 2 ? 20 : 235;
+        return { w: req.w, h: req.h, data };
+      }
+      return renderScene(o, f, req.rect, req.w, req.h);
+    });
+    const c = analyseCoarse(video, req, frames, 'jump');
+    expect(c.ok).toBe(true);
+  });
+
+  it('still reports shaky on a handheld clip that pans continuously from start to finish', () => {
+    const video = { width: 160, height: 90, frames: 30, captureFps: 24 };
+    const req = coarseRequest(video);
+    let seed = 7;
+    const texture = Array.from({ length: 240 * 90 }, () => (seed = (seed * 16807) % 2147483647) % 256);
+    const frames = req.frames.map((_, k) => {
+      const dx = k * 2;
+      const data = new Uint8Array(160 * 90);
+      for (let y = 0; y < 90; y++) for (let x = 0; x < 160; x++) data[y * 160 + x] = texture[y * 240 + x + dx];
+      return { w: 160, h: 90, data };
+    });
+    expect(analyseCoarse(video, req, frames, 'jump')).toEqual({ ok: false, problem: 'shaky' });
+  });
 });
 
 describe('strips placed by the skeleton', () => {
@@ -333,5 +385,20 @@ describe('strips placed by the skeleton', () => {
     const [f] = flightsFor(o);
     const r = detectByPose(o, [{ ...f, takeoff: { ...f.takeoff, spot: { ...f.takeoff.spot, y: o.floorRow - 400 } } }]);
     expect(r).toEqual({ ok: false, problem: 'unsure' });
+  });
+
+  it('falls back to pose-estimated marks flagged as pose-only when poseFallback is enabled and the strip is occluded', () => {
+    const o = defaultScene('cmj');
+    const [f] = flightsFor(o);
+    const truth = sceneTruth(o);
+    const video = { width: o.width, height: o.height, frames: Math.floor(o.durationS * o.fps), captureFps: o.fps };
+    const plan = planFromPose(video, [{ ...f, takeoff: { ...f.takeoff, spot: { ...f.takeoff.spot, y: o.floorRow - 400 } } }], 'jump', 8);
+    const frames = plan.events.map((e) => e.request.frames.map((fr) => renderScene(o, fr, e.request.rect, e.request.w, e.request.h)));
+    const r = analysePoseFine(plan, frames, { poseFallback: true });
+    if (!r.ok) throw new Error(r.problem);
+    expect(r.jumps).toHaveLength(1);
+    expect(r.jumps[0].flags).toContain('pose-only');
+    expect(Math.abs(r.jumps[0].marks[0] - truth.takeoff)).toBeLessThanOrEqual(4);
+    expect(Math.abs(r.jumps[0].marks[1] - truth.landing)).toBeLessThanOrEqual(1);
   });
 });

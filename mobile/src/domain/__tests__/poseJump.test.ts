@@ -169,6 +169,40 @@ describe('findPoseJumps', () => {
     const frames = poseJumpScene(o).map((f) => (f.t > 1 && f.t < 1.4 ? { ...f, poses: [] } : f));
     expect(findPoseJumps(coarse(frames, o.fps), o.fps, { kind: 'jump' })).toEqual({ ok: false, problem: 'no-jump' });
   });
+
+  it('does not misclassify climbing up onto a 45 cm plyo box or walking toward an elevated camera as a jump', () => {
+    // Standing on floor (y=1300) for 0..0.8 s, stepping up onto a 45 cm box (y=1120) over 0.8..1.3 s, standing on the box for 1.3..2.2 s:
+    // foot.y goes monotonically up to the box top without ever rising above the box floor and falling back down.
+    const fps = 240;
+    const frames: PoseFrame[] = [];
+    for (let f = 0; f < 560; f += 8) {
+      const t = f / fps;
+      let floorY = 1300;
+      if (t >= 0.8 && t <= 1.3) {
+        const u = (t - 0.8) / 0.5;
+        // Slight front-foot lift while stepping up onto the box (hips rise monotonically, never dropping back down).
+        floorY = 1300 - 180 * Math.pow(u, 0.7);
+      } else if (t > 1.3) {
+        floorY = 1120;
+      }
+      frames.push({ frame: f, t, poses: [standing({ x: 540, floor: floorY, stature: 700 })] });
+    }
+    expect(findPoseJumps(frames, fps, { kind: 'jump' })).toEqual({ ok: false, problem: 'no-jump' });
+  });
+
+  it('does not misclassify walking away from an elevated camera (hyperbolic 1/z perspective curve) as a jump', () => {
+    // Walking steadily away from a tripod camera causes foot.y to trace a concave 1/z curve above the linear chord between start and end.
+    const fps = 240;
+    const frames: PoseFrame[] = [];
+    for (let f = 0; f < 720; f += 8) {
+      const t = f / fps;
+      const z = t < 0.5 ? 2.2 : t > 2.2 ? 5.2 : 2.2 + (3.0 * (t - 0.5)) / 1.7;
+      const floorY = 920 + 950 / z;
+      const stature = 1550 / z;
+      frames.push({ frame: f, t, poses: [standing({ x: 540, floor: floorY, stature })] });
+    }
+    expect(findPoseJumps(frames, fps, { kind: 'jump' })).toEqual({ ok: false, problem: 'no-jump' });
+  });
 });
 
 describe('starting to follow', () => {

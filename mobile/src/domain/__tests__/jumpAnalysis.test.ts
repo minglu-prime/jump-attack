@@ -29,6 +29,18 @@ describe('analyseJumps: one jump', () => {
     expect(r.summary).toMatchObject({ counted: 1, total: 1 });
     expect(r.summary.jhCm?.best).toBeCloseTo(37.09, 2);
   });
+
+  it('leaves a pose-only jump out of the summary by default until the athlete explicitly keeps it', () => {
+    const out = analyseJumps([{ takeoff: 100, landing: 232, flags: ['pose-only'] }], { kind: 'jump', captureFps: 240 });
+    expect(out.jumps[0].counted).toBe(false);
+    expect(out.jumps[0].flags).toContain('pose-only');
+    expect(out.summary.counted).toBe(0);
+    expect(FLAG_TEXT['pose-only'].what).toBeTruthy();
+
+    const kept = analyseJumps([{ takeoff: 100, landing: 232, flags: ['pose-only'] }], { kind: 'jump', captureFps: 240, keep: [0] });
+    expect(kept.jumps[0].counted).toBe(true);
+    expect(kept.summary.counted).toBe(1);
+  });
 });
 
 describe('analyseJumps: a drop jump', () => {
