@@ -203,6 +203,11 @@ describe('analyseJumps: what is left out', () => {
       expect(t.advice.length).toBeGreaterThan(0);
     }
   });
+
+  it('rejects non-finite captureFps', () => {
+    expect(() => analyseJumps([{ takeoff: 100, landing: 232 }], { kind: 'jump', captureFps: Number.NaN })).toThrow();
+    expect(() => analyseJumps([{ takeoff: 100, landing: 232 }], { kind: 'jump', captureFps: Number.POSITIVE_INFINITY })).toThrow();
+  });
 });
 
 describe('frameError', () => {

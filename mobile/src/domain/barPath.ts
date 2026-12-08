@@ -11,6 +11,7 @@
  * height goes as a power of the time since (or until) it, h = h₀ + k·|t − t₀|ⁿ, whatever the lift.
  */
 
+import { arrayMax, arrayMaxBy } from './array';
 import { velocityLoss } from './vbt';
 
 import { localized, tr } from '@/i18n';
@@ -136,7 +137,7 @@ function median(xs: number[]): number {
  */
 export function lowPass(xs: number[], rate: number, cutoff: number): number[] {
   const n = xs.length;
-  if (n < 3) return [...xs];
+  if (n < 3 || !Number.isFinite(rate) || rate <= 0 || !Number.isFinite(cutoff) || cutoff <= 0) return [...xs];
   // Two passes cut deeper than one; widen the section so that the pair is still 3 dB down at `cutoff` (Winter).
   const k = Math.tan((Math.PI * cutoff) / 0.802 / rate);
   const norm = 1 / (1 + Math.SQRT2 * k + k * k);
@@ -144,10 +145,11 @@ export function lowPass(xs: number[], rate: number, cutoff: number): number[] {
   const a1 = 2 * (k * k - 1) * norm;
   const a2 = (1 - Math.SQRT2 * k + k * k) * norm;
   const pad = Math.min(n - 1, Math.ceil((1.5 * rate) / cutoff));
-  const ext: number[] = [];
-  for (let i = pad; i > 0; i--) ext.push(2 * xs[0] - xs[i]);
-  ext.push(...xs);
-  for (let i = n - 2; i >= n - 1 - pad; i--) ext.push(2 * xs[n - 1] - xs[i]);
+  const ext = new Array<number>(n + 2 * pad);
+  let kExt = 0;
+  for (let i = pad; i > 0; i--) ext[kExt++] = 2 * xs[0] - xs[i];
+  for (let i = 0; i < n; i++) ext[kExt++] = xs[i];
+  for (let i = n - 2; i >= n - 1 - pad; i--) ext[kExt++] = 2 * xs[n - 1] - xs[i];
   // Start each pass settled on its first value, so it doesn't ring in from zero.
   const pass = (ys: number[]) => {
     const out = new Array<number>(ys.length);
@@ -255,84 +257,302 @@ function filterPath(raw: Raw[], rate: number): Point[] {
   return out;
 }
 
+/** First index `i` in sorted `raw` with `raw[i].t >= target`. */
+function lowerBoundRaw(raw: Raw[], target: number): number {
+  let lo = 0;
+  let hi = raw.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (raw[mid].t < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** First index `i` in sorted `raw` with `raw[i].t > target`. */
+function upperBoundRaw(raw: Raw[], target: number): number {
+  let lo = 0;
+  let hi = raw.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (raw[mid].t <= target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Count of entries in sorted `ts` inside `[lo, hi]`. */
+function countInRange(ts: number[], lo: number, hi: number): number {
+  let a = 0;
+  let b = ts.length;
+  while (a < b) {
+    const mid = (a + b) >> 1;
+    if (ts[mid] < lo) a = mid + 1;
+    else b = mid;
+  }
+  const start = a;
+  b = ts.length;
+  while (a < b) {
+    const mid = (a + b) >> 1;
+    if (ts[mid] <= hi) a = mid + 1;
+    else b = mid;
+  }
+  return a - start;
+}
+
 /**
  * When, between `from` and `to`, the bar turned around, fitted on the tracked frames in [lo, hi] as
  * h = h₀ + kL·(t₀ − t)ⁿ before t₀ and h₀ + kR·(t − t₀)ⁿ after it. `dir` is 1 for the bottom (the bar rises after t₀
  * and was level or falling before it) and −1 for the top. Null without enough frames on both sides.
  */
 function fitTurn(raw: Raw[], from: number, to: number, lo: number, hi: number, dir: 1 | -1): { t: number; h: number } | null {
-  // The top is the bottom run backwards and upside down: the bar rises into it and is level or falling after it.
-  // Flipping only the height would fit where the bar starts back down instead, which after a hold is jitter.
-  if (dir === -1) {
-    const top = fitTurn(raw.map((p) => ({ ...p, t: -p.t, h: -p.h })), -to, -from, -hi, -lo, 1);
-    return top && { t: -top.t, h: -top.h };
-  }
-  const pts = raw.filter((p) => p.t >= lo && p.t <= hi);
-  // Seconds are scaled to tenths so the powers stay well conditioned.
-  const sse = (t0: number, n: number) => {
-    let before = 0;
-    let after = 0;
-    let s0 = 0, sl = 0, sr = 0, sll = 0, srr = 0, sh = 0, slh = 0, srh = 0, shh = 0;
-    for (const p of pts) {
-      const l = p.t < t0 ? ((t0 - p.t) * 10) ** n : 0;
-      const r = p.t > t0 ? ((p.t - t0) * 10) ** n : 0;
-      if (p.t < t0) before++;
-      if (p.t > t0) after++;
-      s0++;
-      sl += l;
-      sr += r;
-      sll += l * l;
-      srr += r * r;
-      sh += p.h;
-      slh += l * p.h;
-      srh += r * p.h;
-      shh += p.h * p.h;
+  // Slice [lo, hi] once via binary search before handling dir === -1, avoiding full-video copies.
+  const loIdx = lowerBoundRaw(raw, lo);
+  const hiIdx = upperBoundRaw(raw, hi);
+  const m = hiIdx - loIdx;
+  if (m < 4) return null;
+
+  // The top is the bottom run backwards and upside down: reversing the slice keeps `ts` strictly ascending.
+  const ts = new Float64Array(m);
+  const hs = new Float64Array(m);
+  let hSum = 0;
+  if (dir === 1) {
+    for (let k = 0; k < m; k++) {
+      const p = raw[loIdx + k];
+      ts[k] = p.t;
+      hs[k] = p.h;
+      hSum += p.h;
     }
-    if (before < 2 || after < 2) return null;
-    // Least squares for (h₀, kL, kR); the two power terms never overlap, so the normal equations stay small.
+  } else {
+    for (let k = 0; k < m; k++) {
+      const p = raw[hiIdx - 1 - k];
+      ts[k] = -p.t;
+      hs[k] = -p.h;
+      hSum -= p.h;
+    }
+  }
+  const tFrom = dir === 1 ? from : -to;
+  const tTo = dir === 1 ? to : -from;
+  if (tFrom > tTo) return null;
+
+  // Center heights around hMean to prevent catastrophic cancellation in SSE when h sits far from 0.
+  const hMean = hSum / m;
+  const hc = new Float64Array(m);
+  let shc = 0;
+  for (let k = 0; k < m; k++) {
+    const v = hs[k] - hMean;
+    hc[k] = v;
+    shc += v;
+  }
+  const hcAvg = shc / m;
+  let syy = 0;
+  for (let k = 0; k < m; k++) {
+    const d = hc[k] - hcAvg;
+    syy += d * d;
+  }
+
+  // Seconds are scaled to tenths and shifted to tRef so integer-power prefix sums stay well conditioned.
+  const tRef = 0.5 * (tFrom + tTo);
+  const u = new Float64Array(m);
+  const p1 = new Float64Array(m + 1);
+  const p2 = new Float64Array(m + 1);
+  const p3 = new Float64Array(m + 1);
+  const p4 = new Float64Array(m + 1);
+  const p5 = new Float64Array(m + 1);
+  const p6 = new Float64Array(m + 1);
+  const py0 = new Float64Array(m + 1);
+  const py1 = new Float64Array(m + 1);
+  const py2 = new Float64Array(m + 1);
+  const py3 = new Float64Array(m + 1);
+  for (let k = 0; k < m; k++) {
+    const uk = (ts[k] - tRef) * 10;
+    const uk2 = uk * uk;
+    const uk3 = uk2 * uk;
+    const uk4 = uk2 * uk2;
+    const yk = hc[k];
+    u[k] = uk;
+    p1[k + 1] = p1[k] + uk;
+    p2[k + 1] = p2[k] + uk2;
+    p3[k + 1] = p3[k] + uk3;
+    p4[k + 1] = p4[k] + uk4;
+    p5[k + 1] = p5[k] + uk4 * uk;
+    p6[k + 1] = p6[k] + uk3 * uk3;
+    py0[k + 1] = py0[k] + yk;
+    py1[k + 1] = py1[k] + yk * uk;
+    py2[k + 1] = py2[k] + yk * uk2;
+    py3[k + 1] = py3[k] + yk * uk3;
+  }
+  const tot1 = p1[m], tot2 = p2[m], tot3 = p3[m], tot4 = p4[m], tot5 = p5[m], tot6 = p6[m];
+  const toty0 = py0[m], toty1 = py1[m], toty2 = py2[m], toty3 = py3[m];
+  const uFirst = u[0];
+  const uLast = u[m - 1];
+
+  const maxSteps = Math.floor((tTo - tFrom) / 0.001) + 3;
+  const cap = Math.max(16, maxSteps * END_POWERS.length);
+  const fitT = new Float64Array(cap);
+  const fitH = new Float64Array(cap);
+  const fitErr = new Float64Array(cap);
+  let fitCount = 0;
+  let least = Infinity;
+
+  const pushFit = (t0: number, sl: number, sr: number, sll: number, srr: number, slh: number, srh: number) => {
     const solve = (useL: boolean) => {
-      const dl = useL ? sll - (sl * sl) / s0 : 1;
-      const dr = srr - (sr * sr) / s0;
-      const cross = useL ? -(sl * sr) / s0 : 0;
-      const yl = useL ? slh - (sl * sh) / s0 : 0;
-      const yr = srh - (sr * sh) / s0;
+      const dl = useL ? sll - (sl * sl) / m : 1;
+      const dr = srr - (sr * sr) / m;
+      const cross = useL ? -(sl * sr) / m : 0;
+      const yl = useL ? slh - (sl * shc) / m : 0;
+      const yr = srh - (sr * shc) / m;
       const det = dl * dr - cross * cross;
       if (Math.abs(det) < 1e-12) return null;
       const kl = (yl * dr - yr * cross) / det;
       const kr = (yr * dl - yl * cross) / det;
-      const h0 = (sh - kl * sl - kr * sr) / s0;
-      const err = shh - 2 * (h0 * sh + kl * slh + kr * srh) + h0 * h0 * s0 + kl * kl * sll + kr * kr * srr + 2 * (h0 * kl * sl + h0 * kr * sr);
-      return { h0, kl, kr, err };
+      const h0c = (shc - kl * sl - kr * sr) / m;
+      const err = Math.max(0, syy - (kl * yl + kr * yr));
+      return { h0: hMean + h0c, kl, kr, err };
     };
     let fit = solve(true);
     // The side before the turn may only be level or coming the other way; otherwise fit it as level.
-    if (fit && dir * fit.kl < 0) fit = solve(false);
-    if (!fit || dir * fit.kr <= 0) return null;
-    return fit;
+    if (fit && fit.kl < 0) fit = solve(false);
+    if (!fit || fit.kr <= 0) return;
+    fitT[fitCount] = t0;
+    fitH[fitCount] = fit.h0;
+    fitErr[fitCount] = fit.err;
+    if (fit.err < least) least = fit.err;
+    fitCount++;
   };
+
   // Near a turnaround the bar moves less than the jitter for a while, so several turn times fit about as well.
   // Average them, weighted by how likely each one makes the frames given the jitter, rather than trusting the
   // single best one, which jumps about with the noise.
-  const fits: { t: number; h: number; err: number }[] = [];
-  for (const n of END_POWERS) {
-    for (let t0 = from; t0 <= to; t0 += 0.001) {
-      const f = sse(t0, n);
-      if (f) fits.push({ t: t0, h: f.h0, err: f.err });
+  let pL = 0;
+  for (let t0 = tFrom; t0 <= tTo; t0 += 0.001) {
+    while (pL < m && ts[pL] < t0) pL++;
+    let pR = pL;
+    while (pR < m && ts[pR] <= t0) pR++;
+    const after = m - pR;
+    if (pL < 2 || after < 2) continue;
+
+    const u0 = (t0 - tRef) * 10;
+    const u02 = u0 * u0;
+    const u03 = u02 * u0;
+    const u04 = u02 * u02;
+
+    // 1) Integer power n = 2: exact O(1) closed-form from prefix/suffix sums (direct on tiny edge tails for full precision).
+    let sl2 = 0, sll2 = 0, slh2 = 0, sr2 = 0, srr2 = 0, srh2 = 0;
+    if (u0 - uFirst >= 0.5) {
+      const l1 = p1[pL], l2 = p2[pL], l3 = p3[pL], l4 = p4[pL];
+      const ly0 = py0[pL], ly1 = py1[pL], ly2 = py2[pL];
+      sl2 = l2 - 2 * u0 * l1 + u02 * pL;
+      sll2 = l4 - 4 * u0 * l3 + 6 * u02 * l2 - 4 * u03 * l1 + u04 * pL;
+      slh2 = ly2 - 2 * u0 * ly1 + u02 * ly0;
+    } else {
+      for (let i = 0; i < pL; i++) {
+        const d = u0 - u[i];
+        const l = d * d;
+        sl2 += l;
+        sll2 += l * l;
+        slh2 += l * hc[i];
+      }
     }
+    if (uLast - u0 >= 0.5) {
+      const r1 = tot1 - p1[pR], r2 = tot2 - p2[pR], r3 = tot3 - p3[pR], r4 = tot4 - p4[pR];
+      const ry0 = toty0 - py0[pR], ry1 = toty1 - py1[pR], ry2 = toty2 - py2[pR];
+      sr2 = r2 - 2 * u0 * r1 + u02 * after;
+      srr2 = r4 - 4 * u0 * r3 + 6 * u02 * r2 - 4 * u03 * r1 + u04 * after;
+      srh2 = ry2 - 2 * u0 * ry1 + u02 * ry0;
+    } else {
+      for (let i = pR; i < m; i++) {
+        const d = u[i] - u0;
+        const r = d * d;
+        sr2 += r;
+        srr2 += r * r;
+        srh2 += r * hc[i];
+      }
+    }
+    pushFit(t0, sl2, sr2, sll2, srr2, slh2, srh2);
+
+    // 2) Integer power n = 3: exact O(1) closed-form from prefix/suffix sums (direct on tiny edge tails for full precision).
+    let sl3 = 0, sll3 = 0, slh3 = 0, sr3 = 0, srr3 = 0, srh3 = 0;
+    const u05 = u04 * u0;
+    const u06 = u03 * u03;
+    if (u0 - uFirst >= 1) {
+      const l1 = p1[pL], l2 = p2[pL], l3 = p3[pL], l4 = p4[pL], l5 = p5[pL], l6 = p6[pL];
+      const ly0 = py0[pL], ly1 = py1[pL], ly2 = py2[pL], ly3 = py3[pL];
+      sl3 = u03 * pL - 3 * u02 * l1 + 3 * u0 * l2 - l3;
+      slh3 = u03 * ly0 - 3 * u02 * ly1 + 3 * u0 * ly2 - ly3;
+      sll3 = l6 - 6 * u0 * l5 + 15 * u02 * l4 - 20 * u03 * l3 + 15 * u04 * l2 - 6 * u05 * l1 + u06 * pL;
+    } else {
+      for (let i = 0; i < pL; i++) {
+        const d = u0 - u[i];
+        const l = d * d * d;
+        sl3 += l;
+        sll3 += l * l;
+        slh3 += l * hc[i];
+      }
+    }
+    if (uLast - u0 >= 1) {
+      const r1 = tot1 - p1[pR], r2 = tot2 - p2[pR], r3 = tot3 - p3[pR], r4 = tot4 - p4[pR], r5 = tot5 - p5[pR], r6 = tot6 - p6[pR];
+      const ry0 = toty0 - py0[pR], ry1 = toty1 - py1[pR], ry2 = toty2 - py2[pR], ry3 = toty3 - py3[pR];
+      sr3 = r3 - 3 * u0 * r2 + 3 * u02 * r1 - u03 * after;
+      srh3 = ry3 - 3 * u0 * ry2 + 3 * u02 * ry1 - u03 * ry0;
+      srr3 = r6 - 6 * u0 * r5 + 15 * u02 * r4 - 20 * u03 * r3 + 15 * u04 * r2 - 6 * u05 * r1 + u06 * after;
+    } else {
+      for (let i = pR; i < m; i++) {
+        const d = u[i] - u0;
+        const r = d * d * d;
+        sr3 += r;
+        srr3 += r * r;
+        srh3 += r * hc[i];
+      }
+    }
+    pushFit(t0, sl3, sr3, sll3, srr3, slh3, srh3);
+
+    // 3) Half-integer powers n = 1.5 and n = 2.5 evaluated in one shared loop using Math.sqrt (no Math.pow, exact).
+    let sl15 = 0, sll15 = 0, slh15 = 0, sl25 = 0, sll25 = 0, slh25 = 0;
+    for (let i = 0; i < pL; i++) {
+      const d = u0 - u[i];
+      const l15 = d * Math.sqrt(d);
+      const l25 = l15 * d;
+      const yi = hc[i];
+      sl15 += l15;
+      sll15 += l15 * l15;
+      slh15 += l15 * yi;
+      sl25 += l25;
+      sll25 += l25 * l25;
+      slh25 += l25 * yi;
+    }
+    let sr15 = 0, srr15 = 0, srh15 = 0, sr25 = 0, srr25 = 0, srh25 = 0;
+    for (let i = pR; i < m; i++) {
+      const d = u[i] - u0;
+      const r15 = d * Math.sqrt(d);
+      const r25 = r15 * d;
+      const yi = hc[i];
+      sr15 += r15;
+      srr15 += r15 * r15;
+      srh15 += r15 * yi;
+      sr25 += r25;
+      srr25 += r25 * r25;
+      srh25 += r25 * yi;
+    }
+    pushFit(t0, sl15, sr15, sll15, srr15, slh15, srh15);
+    pushFit(t0, sl25, sr25, sll25, srr25, slh25, srh25);
   }
-  if (fits.length === 0) return null;
-  const least = Math.min(...fits.map((f) => f.err));
-  const variance = Math.max(least / Math.max(1, pts.length - 4), 1e-6);
+
+  if (fitCount === 0) return null;
+  const variance = Math.max(least / Math.max(1, m - 4), 1e-6);
+  const inv2Var = 1 / (2 * variance);
   let w = 0;
   let t = 0;
   let h = 0;
-  for (const f of fits) {
-    const wi = Math.exp(-(f.err - least) / (2 * variance));
+  for (let i = 0; i < fitCount; i++) {
+    const wi = Math.exp(-(fitErr[i] - least) * inv2Var);
     w += wi;
-    t += wi * f.t;
-    h += wi * f.h;
+    t += wi * fitT[i];
+    h += wi * fitH[i];
   }
-  return { t: t / w, h: h / w };
+  const outT = t / w;
+  const outH = h / w;
+  return dir === 1 ? { t: outT, h: outH } : { t: -outT, h: -outH };
 }
 
 /**
@@ -380,8 +600,14 @@ function measureRep(raw: Raw[], frames: number[], path: Point[], low: number, hi
     // A fast rep filmed at a low frame rate has only a frame or two in the band, too few to fit; take at least
     // MIN_FIT_FRAMES frames on either side of the guess.
     const nth = (t: number, step: 1 | -1) => {
-      const side = step > 0 ? segRaw.filter((p) => p.t > t) : segRaw.filter((p) => p.t < t).reverse();
-      return side.length ? side[Math.min(side.length, MIN_FIT_FRAMES) - 1].t : t;
+      if (step > 0) {
+        const idx = upperBoundRaw(segRaw, t);
+        if (idx >= segRaw.length) return t;
+        return segRaw[Math.min(segRaw.length - 1, idx + MIN_FIT_FRAMES - 1)].t;
+      }
+      const idx = lowerBoundRaw(segRaw, t) - 1;
+      if (idx < 0) return t;
+      return segRaw[Math.max(0, idx - (MIN_FIT_FRAMES - 1))].t;
     };
     const fs = fitTurn(segRaw, Math.min(start.t, slowStart) - MAX_SHIFT_S, slowStart + MAX_SHIFT_S, Math.min(edge(s, -1, (h) => h > start.h + band), nth(Math.min(start.t, slowStart), -1)), Math.max(edge(sv, 1, (h) => h > start.h + band), nth(slowStart, 1)), 1);
     const fe = fitTurn(segRaw, slowEnd - MAX_SHIFT_S, Math.max(end.t, slowEnd) + MAX_SHIFT_S, Math.min(edge(ev, -1, (h) => h < end.h - band), nth(slowEnd, -1)), Math.max(edge(e, 1, (h) => h < end.h - band), nth(Math.max(end.t, slowEnd), 1)), -1);
@@ -408,12 +634,18 @@ function measureRep(raw: Raw[], frames: number[], path: Point[], low: number, hi
   const flags: RepFlag[] = [];
   if (truncated) flags.push('truncated');
   // Frames the camera never recorded are not the tracker's doing; a long run of them already split the path.
-  const tracked = raw.filter((p) => p.t >= start.t && p.t <= end.t).length;
-  const shown = frames.filter((t) => t >= start.t && t <= end.t).length;
+  const tracked = upperBoundRaw(raw, end.t) - lowerBoundRaw(raw, start.t);
+  const shown = countInRange(frames, start.t, end.t);
   // Allow a frame for where the ends fall between frames.
   if (tracked < MIN_TRACKED_SHARE * shown - 1) flags.push('unsure');
-  const xs = path.slice(s, e + 1).map((p) => p.x);
-  if (Math.max(...xs) - Math.min(...xs) > Math.max(DRIFT_CM, DRIFT_SHARE * romCm)) flags.push('drift');
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (let i = s; i <= e; i++) {
+    const x = path[i].x;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+  }
+  if (maxX - minX > Math.max(DRIFT_CM, DRIFT_SHARE * romCm)) flags.push('drift');
   return { start: start.t, end: end.t, mv, mpv, pv: path[peak].v, romCm, flags };
 }
 
@@ -450,16 +682,18 @@ export function analyseBarPath(samples: TrackSample[], plateDiameterPx: number, 
   }
   // A bar that sinks a little at a sticking point and then grinds on to lockout is still one rep.
   const height = (i: number) => grid[i].h;
-  rises = rises.reduce<typeof rises>((out, r) => {
-    const prev = out[out.length - 1];
+  const mergedRises: { low: number; high: number }[] = [];
+  for (const r of rises) {
+    const prev = mergedRises[mergedRises.length - 1];
     const climb = prev ? height(prev.high) - height(prev.low) : 0;
     if (prev && height(prev.high) - height(r.low) < SINK_SHARE * climb && height(r.low) > height(prev.low) && height(r.high) > height(prev.high)) {
       prev.high = r.high;
-      return out;
+    } else {
+      mergedRises.push({ ...r });
     }
-    return [...out, { ...r }];
-  }, []);
-  const longest = Math.max(0, ...rises.map((r) => height(r.high) - height(r.low)));
+  }
+  rises = mergedRises;
+  const longest = Math.max(0, arrayMaxBy(rises, (r) => height(r.high) - height(r.low)));
   const minRise = Math.max(MIN_ROM_CM, MIN_ROM_SHARE * longest);
   const shown = frames.map((s) => s.t * timeScale);
   const reps = rises.filter((r) => height(r.high) - height(r.low) >= minRise).flatMap((r) => measureRep(raw, shown, grid, r.low, r.high) ?? []);
@@ -478,7 +712,7 @@ export type SetSummary = { best: number; first: number; last: number; loss: numb
 /** The set at a glance: its fastest rep (the value logged), first and last, and how much the last one slowed. */
 export function summariseReps(mvs: number[]): SetSummary | null {
   if (mvs.length === 0) return null;
-  const best = Math.max(...mvs);
+  const best = arrayMax(mvs);
   const last = mvs[mvs.length - 1];
   return { best, first: mvs[0], last, loss: best > 0 ? Math.max(0, (best - last) / best) : 0, count: mvs.length };
 }
@@ -517,7 +751,7 @@ export function trackedSet(reps: Rep[], included: boolean[]): TrackedSet | null 
     kept,
     summary,
     best,
-    peakV: Math.max(...kept.map((r) => r.pv)),
+    peakV: arrayMaxBy(kept, (r) => r.pv),
     loss: reps.map((r, i) => (included[i] ? velocityLoss(summary.best, r.mv) : 0)),
   };
 }
@@ -645,7 +879,7 @@ export function buildBarOverlay(
   const lastT = sorted[sorted.length - 1]?.t ?? 0;
 
   const keptReps = analysis.reps.filter((_, i) => included[i]);
-  const bestMv = keptReps.length ? Math.max(...keptReps.map((r) => r.mv)) : 0;
+  const bestMv = keptReps.length ? arrayMaxBy(keptReps, (r) => r.mv) : 0;
 
   const reps: OverlayRep[] = [];
   let prevEndReal = -Infinity;
@@ -703,7 +937,9 @@ export function buildBarOverlay(
     };
   });
 
-  const maxV = Math.max(0.5, ...reps.map((r) => r.pv), ...points.map((p) => (p.phase === 'con' ? p.v : 0)));
+  let maxV = 0.5;
+  for (const r of reps) if (r.pv > maxV) maxV = r.pv;
+  for (const p of points) if (p.phase === 'con' && p.v > maxV) maxV = p.v;
   return { trimStart, trimEnd, diameter, plateCm: cm, timeScale: ts, maxV, reps, points };
 }
 

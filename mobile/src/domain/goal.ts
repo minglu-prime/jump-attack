@@ -54,6 +54,8 @@ export const FORECAST_WINDOW_DAYS = 42;
 /** A trend from fewer tests, or over less time, swings with every jump. */
 export const FORECAST_MIN_TESTS = 4;
 export const FORECAST_MIN_SPAN_DAYS = 14;
+/** Crossings further than 10 years out are effectively flat and must not overflow calendar dates. */
+export const FORECAST_MAX_DAYS = 3650;
 
 /** Two-sided 95% t values for 1–30 degrees of freedom; 1.96 beyond. */
 const T95 = [
@@ -87,17 +89,34 @@ export function forecastLine(touches: TouchResult[], line: number, today: ISODat
   const mx = xs.reduce((s, x) => s + x, 0) / n;
   const my = ys.reduce((s, y) => s + y, 0) / n;
   const sxx = xs.reduce((s, x) => s + (x - mx) ** 2, 0);
+  if (!(sxx > 0)) return { kind: 'few', tests: recent.length };
   const slope = xs.reduce((s, x, i) => s + (x - mx) * (ys[i] - my), 0) / sxx;
   const now = daysBetween(first, today);
   if (my + slope * (now - mx) >= line) return { kind: 'reached' };
   const cmPerWeek = round1(slope * 7);
-  if (slope <= 0) return { kind: 'flat', cmPerWeek };
+  if (!Number.isFinite(slope) || slope <= 0) return { kind: 'flat', cmPerWeek: Number.isFinite(cmPerWeek) ? cmPerWeek : 0 };
 
   const sse = xs.reduce((s, x, i) => s + (ys[i] - (my + slope * (x - mx))) ** 2, 0);
   const margin = (T95[n - 3] ?? 1.96) * Math.sqrt(sse / (n - 2) / sxx);
   // First whole day on or past the crossing; the small allowance keeps an exact crossing on its own day.
-  const day = (b: number) => addDays(first, Math.max(now, Math.ceil(mx + (line - my) / b - 1e-9)));
-  return { kind: 'date', date: day(slope), earliest: day(slope + margin), latest: slope - margin > 0 ? day(slope - margin) : null, cmPerWeek };
+  const daysTo = (b: number): number | null => {
+    if (!Number.isFinite(b) || b <= 0) return null;
+    const raw = mx + (line - my) / b - 1e-9;
+    if (!Number.isFinite(raw)) return null;
+    const d = Math.max(now, Math.ceil(raw));
+    return d - now <= FORECAST_MAX_DAYS ? d : null;
+  };
+  const midDays = daysTo(slope);
+  if (midDays == null) return { kind: 'flat', cmPerWeek };
+  const earlyDays = daysTo(slope + margin);
+  const lateDays = daysTo(slope - margin);
+  return {
+    kind: 'date',
+    date: addDays(first, midDays),
+    earliest: addDays(first, earlyDays ?? midDays),
+    latest: lateDays != null ? addDays(first, lateDays) : null,
+    cmPerWeek,
+  };
 }
 
 export type GoalInput = {

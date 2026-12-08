@@ -1,3 +1,5 @@
+import { arrayMin } from './array';
+
 /** Standard gravity, m/s². */
 export const G = 9.81;
 
@@ -18,7 +20,7 @@ export function heightFromFlightTime(flightS: number): number {
  * moment falls somewhere in the frame before its mark, so the span is unbiased on average.
  */
 export function flightTimeFromFrames(takeoffFrame: number, landingFrame: number, fps: number): number {
-  if (fps <= 0) throw new Error('fps must be positive');
+  if (!Number.isFinite(fps) || fps <= 0) throw new Error('fps must be positive');
   return (landingFrame - takeoffFrame) / fps;
 }
 
@@ -38,10 +40,10 @@ export type MarkProblem = 'missing' | 'order' | 'too-short' | 'too-long';
 /** Validates marked frames and returns either the measurement or why it can't be computed. */
 export function measureFromMarks(marks: FrameMarks): { ok: true; value: JumpMeasurement } | { ok: false; problem: MarkProblem } {
   const { takeoffFrame, landingFrame, fps } = marks;
-  if (takeoffFrame == null || landingFrame == null) return { ok: false, problem: 'missing' };
+  if (takeoffFrame == null || landingFrame == null || !Number.isFinite(takeoffFrame) || !Number.isFinite(landingFrame)) return { ok: false, problem: 'missing' };
   if (landingFrame <= takeoffFrame) return { ok: false, problem: 'order' };
   const flightS = flightTimeFromFrames(takeoffFrame, landingFrame, fps);
-  if (flightS < MIN_FLIGHT_S) return { ok: false, problem: 'too-short' };
+  if (!Number.isFinite(flightS) || flightS < MIN_FLIGHT_S) return { ok: false, problem: 'too-short' };
   if (flightS > MAX_FLIGHT_S) return { ok: false, problem: 'too-long' };
   return { ok: true, value: { flightS, heightCm: heightFromFlightTime(flightS) * 100 } };
 }
@@ -52,7 +54,7 @@ export function measureFromMarks(marks: FrameMarks): { ok: true; value: JumpMeas
  * - `flight`: flight time ÷ ground contact time.
  */
 export function rsi(contactS: number, flightS: number, method: 'height' | 'flight' = 'height'): number {
-  if (contactS <= 0) throw new Error('contact time must be positive');
+  if (!Number.isFinite(contactS) || contactS <= 0) throw new Error('contact time must be positive');
   return method === 'flight' ? flightS / contactS : heightFromFlightTime(flightS) / contactS;
 }
 
@@ -89,12 +91,13 @@ const NOMINAL_FPS = [24, 25, 30, 48, 50, 60, 100, 120, 240];
  * median of the gaps close to the shortest one is used. Null with fewer than 5 gaps to go on.
  */
 export function fileFpsFromFrameTimes(times: number[]): number | null {
-  const gaps = times
-    .slice(1)
-    .map((t, i) => t - times[i])
-    .filter((g) => g > 1e-6);
+  const gaps: number[] = [];
+  for (let i = 1; i < times.length; i++) {
+    const g = times[i] - times[i - 1];
+    if (Number.isFinite(g) && g > 1e-6) gaps.push(g);
+  }
   if (gaps.length < 5) return null;
-  const shortest = Math.min(...gaps);
+  const shortest = arrayMin(gaps);
   const oneFrame = gaps.filter((g) => g < shortest * 1.5).sort((a, b) => a - b);
   const fps = 1 / oneFrame[Math.floor(oneFrame.length / 2)];
   return NOMINAL_FPS.find((n) => Math.abs(fps - n) / n < 0.03) ?? Math.round(fps);

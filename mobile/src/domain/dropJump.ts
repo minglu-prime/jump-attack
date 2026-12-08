@@ -24,22 +24,24 @@ export function dropJumpFromMarks(
   fps: number,
 ): { ok: true; value: DropJump } | { ok: false; problem: DropJumpProblem } {
   if (contactFrame == null || takeoffFrame == null || landingFrame == null) return { ok: false, problem: 'missing' };
-  if (fps <= 0) throw new Error('fps must be positive');
+  if (!Number.isFinite(fps) || fps <= 0) throw new Error('fps must be positive');
+  if (!Number.isFinite(contactFrame) || !Number.isFinite(takeoffFrame) || !Number.isFinite(landingFrame)) return { ok: false, problem: 'missing' };
   if (takeoffFrame <= contactFrame || landingFrame <= takeoffFrame) return { ok: false, problem: 'order' };
   return dropJump((takeoffFrame - contactFrame) / fps, (landingFrame - takeoffFrame) / fps);
 }
 
 /** Validates contact and flight times, from video marks or typed in from another app. */
 export function dropJump(contactS: number, flightS: number): { ok: true; value: DropJump } | { ok: false; problem: DropJumpProblem } {
-  if (contactS < MIN_CONTACT_S) return { ok: false, problem: 'contact-short' };
+  if (!Number.isFinite(contactS) || contactS < MIN_CONTACT_S) return { ok: false, problem: 'contact-short' };
   if (contactS > MAX_CONTACT_S) return { ok: false, problem: 'contact-long' };
-  if (flightS < MIN_FLIGHT_S) return { ok: false, problem: 'flight-short' };
+  if (!Number.isFinite(flightS) || flightS < MIN_FLIGHT_S) return { ok: false, problem: 'flight-short' };
   if (flightS > MAX_FLIGHT_S) return { ok: false, problem: 'flight-long' };
   return { ok: true, value: { contactS, flightS, heightCm: heightFromFlightTime(flightS) * 100, rsi: rsi(contactS, flightS) } };
 }
 
 /** Flight time that gives a jump height, for jumps typed in as height. */
 export function flightFromHeight(heightCm: number): number {
+  if (!Number.isFinite(heightCm) || heightCm < 0) return NaN;
   return Math.sqrt((8 * heightCm) / 100 / G);
 }
 

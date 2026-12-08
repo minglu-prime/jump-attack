@@ -26,4 +26,12 @@ describe('dates', () => {
   it('writes short Chinese dates', () => {
     expect(shortDate('2026-10-21')).toBe('10/21 周三');
   });
+
+  it('guards against non-finite and out-of-range offsets without throwing RangeError', () => {
+    expect(addDays('2026-10-19', 1e15)).toBe('');
+    expect(addDays('2026-10-19', -1e15)).toBe('');
+    expect(addDays('2026-10-19', Number.NaN)).toBe('');
+    expect(addDays('2026-10-19', Number.POSITIVE_INFINITY)).toBe('');
+    expect(toISODate(new Date(Number.NaN))).toBe('');
+  });
 });

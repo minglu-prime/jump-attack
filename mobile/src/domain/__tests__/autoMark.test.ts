@@ -402,3 +402,80 @@ describe('strips placed by the skeleton', () => {
     expect(Math.abs(r.jumps[0].marks[1] - truth.landing)).toBeLessThanOrEqual(1);
   });
 });
+
+describe('autoMark stability and overlapping windows', () => {
+  const H = 40;
+  const W = 80;
+  const makeStrip = (sole: number | null): Grey => {
+    const data = new Uint8Array(W * H).fill(130);
+    if (sole != null) {
+      for (let y = 0; y <= sole; y++) for (let x = 25; x <= 45; x++) data[y * W + x] = 40;
+    }
+    return { w: W, h: H, data };
+  };
+
+  it('does not overwrite touchdown contact state when fast drop-jump windows overlap', () => {
+    // Fast drop jump at 240 fps: touchdown at frame 23, takeoff at frame 55 (133 ms contact), landing at frame 155 (417 ms flight).
+    // Touchdown window [10..35] overlaps takeoff window [22..65] at frame 22:
+    // At frame 22 (still in air, sole=20), segment 0 sees [20, 20, 20, 34, 34] -> UP;
+    // segment 1 starts at 22 so its left-clipped median sees [20, 34, 34] -> DOWN.
+    // A shared frame map overwrites frame 22 with DOWN and shifts touchdown to 22 instead of 23.
+    const tdWin = { from: 10, to: 35 };
+    const toWin = { from: 22, to: 65 };
+    const ldWin = { from: 145, to: 170 };
+    const empty = [95, 100, 105, 110, 115, 120, 125];
+    const allFrames = [...new Set([...Array.from({ length: 171 }, (_, i) => i).filter((f) => (f >= 10 && f <= 65) || (f >= 145 && f <= 170) || empty.includes(f))])].sort((a, b) => a - b);
+    const frames = allFrames.map((f) => {
+      if (f >= 23 && f <= 54) return makeStrip(34);
+      if (f >= 155) return makeStrip(34);
+      if (empty.includes(f)) return makeStrip(null);
+      return makeStrip(20);
+    });
+    const plan = {
+      kind: 'drop' as const,
+      captureFps: 240,
+      request: { frames: allFrames, rect: { x: 0, y: 0, w: W, h: H }, w: W, h: H },
+      eps: 1,
+      jumps: [{ touchdown: tdWin, takeoff: toWin, landing: ldWin, empty }],
+      box: { x: 0, y: 0, w: W, h: H },
+      edge: { left: false, right: false },
+    };
+    const r = analyseFine(plan, frames);
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.jumps).toHaveLength(1);
+      expect(r.jumps[0].marks[0]).toBe(23);
+    }
+  });
+
+  it('handles empty or mismatched frames, zero step, and degenerate pose spots without throwing', () => {
+    const emptyPlan = {
+      kind: 'jump' as const,
+      captureFps: 240,
+      request: { frames: [1, 2, 3], rect: { x: 0, y: 0, w: W, h: H }, w: W, h: H },
+      eps: 1,
+      jumps: [{ takeoff: { from: 1, to: 2 }, landing: { from: 2, to: 3 }, empty: [2] }],
+      box: { x: 0, y: 0, w: W, h: H },
+      edge: { left: false, right: false },
+    };
+    expect(analyseFine(emptyPlan, []).ok).toBe(false);
+    expect(analysePoseFine({ kind: 'jump', captureFps: 240, events: [{ jump: 0, role: 'takeoff', window: { from: 1, to: 5 }, request: { frames: [1, 2, 3, 4, 5], rect: { x: 0, y: 0, w: W, h: H }, w: W, h: H }, eps: 1, edge: { left: false, right: false }, fallback: 3 }] }, [[]]).ok).toBe(false);
+
+    const video = { width: 160, height: 90, frames: 24, captureFps: 240 };
+    const blank = { w: 160, h: 90, data: new Uint8Array(160 * 90).fill(128) };
+    expect(analyseCoarse(video, { frames: [5, 5, 5, 5, 5, 5, 5, 5], rect: { x: 0, y: 0, w: 160, h: 90 }, w: 160, h: 90 }, Array(8).fill(blank), 'jump')).toEqual({ ok: false, problem: 'no-jump' });
+
+    const plan = planFromPose(
+      { width: 1080, height: 1920, frames: 500, captureFps: 240 },
+      [
+        {
+          takeoff: { at: [100, 110], spot: { y: 1500, left: 400, right: 400, stature: 0 } },
+          landing: { at: [200, 210], spot: { y: 1500, left: 400, right: 400, stature: 0 } },
+        },
+      ],
+      'jump',
+      8,
+    );
+    expect(plan.events).toHaveLength(0);
+  });
+});

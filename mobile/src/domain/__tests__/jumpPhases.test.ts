@@ -121,6 +121,35 @@ describe('jumpPhases', () => {
     const scene = cmjScene();
     expect(read(scene, { landingS: scene.truth.takeoffS + 0.05 })).toEqual({ ok: false, problem: 'flight' });
   });
+
+  it('guards against non-positive fps, extreme timestamp spans, singular flight fits, and zero-length quiet window', () => {
+    const scene = cmjScene();
+    expect(read(scene, { fps: 0 }).ok).toBe(false);
+    expect(read(scene, { fps: Number.NaN }).ok).toBe(false);
+    // Extreme timestamp span would OOM without a frame-span cap.
+    expect(
+      jumpPhases({
+        samples: [
+          { t: 0, y: 1000 },
+          { t: 0.01, y: 1000 },
+          { t: 0.02, y: 1000 },
+          { t: 1e6, y: 1000 },
+        ],
+        takeoffS: 1,
+        landingS: 1.5,
+        fps: 240,
+      }),
+    ).toEqual({ ok: false, problem: 'gaps' });
+    // Very low fps or too-short clip must return ok: false rather than ok: true with NaN.
+    const lowFps = Array.from({ length: 20 }, (_, i) => ({
+      t: i / 2,
+      y: 1000 + (i >= 4 && i <= 14 ? 500 * 0.5 * 9.81 * (i / 2 - 4.5) ** 2 : 0),
+    }));
+    expect(jumpPhases({ samples: lowFps, takeoffS: 2, landingS: 7, fps: 2 }).ok).toBe(false);
+    // Clip with samples ending before the quiet window completes.
+    const shortQuiet = scene.samples.filter((s) => s.t >= scene.truth.takeoffS - 0.1);
+    expect(read(scene, { samples: shortQuiet })).toEqual({ ok: false, problem: 'no-quiet' });
+  });
 });
 
 describe('comSamples', () => {

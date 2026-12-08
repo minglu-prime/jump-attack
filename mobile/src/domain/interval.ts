@@ -11,10 +11,11 @@ export function intervalFromMarks(
   limits: IntervalLimits,
 ): { ok: true; seconds: number } | { ok: false; problem: IntervalProblem } {
   if (startFrame == null || endFrame == null) return { ok: false, problem: 'missing' };
-  if (fps <= 0) throw new Error('fps must be positive');
+  if (!Number.isFinite(fps) || fps <= 0) throw new Error('fps must be positive');
+  if (!Number.isFinite(startFrame) || !Number.isFinite(endFrame)) return { ok: false, problem: 'missing' };
   if (endFrame <= startFrame) return { ok: false, problem: 'order' };
   const seconds = (endFrame - startFrame) / fps;
-  if (seconds < limits.minS) return { ok: false, problem: 'too-short' };
+  if (!Number.isFinite(seconds) || seconds < limits.minS) return { ok: false, problem: 'too-short' };
   if (seconds > limits.maxS) return { ok: false, problem: 'too-long' };
   return { ok: true, seconds };
 }

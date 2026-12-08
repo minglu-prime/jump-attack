@@ -31,6 +31,17 @@ describe('drop jump from marks', () => {
     expect(p.phases).toHaveLength(4);
     expect(p.measure([0, 48, 168], 240)).toMatchObject({ ok: true, value: 1.53, detail: { contact_frame: 0, contact_ms: 200, height_cm: 30.7 } });
   });
+
+  it('rejects NaN and Infinity inputs', () => {
+    expect(() => dropJumpFromMarks(0, 48, 168, Number.NaN)).toThrow();
+    expect(() => dropJumpFromMarks(0, 48, 168, Number.POSITIVE_INFINITY)).toThrow();
+    expect(dropJumpFromMarks(Number.NaN, 48, 168, 240).ok).toBe(false);
+    expect(dropJump(Number.NaN, 0.5).ok).toBe(false);
+    expect(dropJump(0.2, Number.NaN).ok).toBe(false);
+    expect(dropJump(Number.POSITIVE_INFINITY, 0.5).ok).toBe(false);
+    expect(Number.isNaN(flightFromHeight(Number.POSITIVE_INFINITY))).toBe(true);
+    expect(Number.isNaN(flightFromHeight(-5))).toBe(true);
+  });
 });
 
 describe('box height ladder', () => {

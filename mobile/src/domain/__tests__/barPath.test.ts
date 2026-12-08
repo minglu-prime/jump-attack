@@ -485,4 +485,32 @@ describe('2D bar trajectory overlay and compact persistence', () => {
     expect(restored!.included).toEqual([true, true]);
     expect(unpackTrack(null)).toBeNull();
   });
+
+  it('does not suffer catastrophic cancellation in fitTurn when bar height sits far from the first frame', () => {
+    // Segment 0 sits 1e7 cm away from segment 1 (separated by a tracking gap), so segment 1's heights h ≈ 1e7 cm.
+    // Without height centering in fitTurn, shh ~ 1e14 cancels against h0*sh and destroys SSE precision.
+    const px = 200 / 45;
+    const base = film(squats(1.0), { fps: 60, jitter: 0.5 });
+    const shifted = [
+      { t: -1, x: 300, y: 800 + 1e7 * px, c: 0.95 },
+      ...base,
+    ];
+    const aRef = analyseBarPath(base, 200);
+    const aShift = analyseBarPath(shifted, 200);
+    expect(aShift.reps).toHaveLength(1);
+    expect(aShift.reps[0].mv).toBeCloseTo(aRef.reps[0].mv, 5);
+    expect(aShift.reps[0].start).toBeCloseTo(aRef.reps[0].start, 5);
+    expect(aShift.reps[0].end).toBeCloseTo(aRef.reps[0].end, 5);
+  });
+
+  it('handles 150,000-frame overlays and rep summaries without call stack overflow', () => {
+    const n = 150_000;
+    const samples: TrackSample[] = new Array(n);
+    for (let i = 0; i < n; i++) samples[i] = { t: i / 240, x: 300, y: 800, c: 0.95 };
+    const overlay = buildBarOverlay(samples, 200, { path: [], reps: [], rate: 240, unsure: 0 }, []);
+    expect(overlay.points).toHaveLength(n);
+    expect(overlay.maxV).toBe(0.5);
+    const mvs = new Array<number>(n).fill(0.8);
+    expect(summariseReps(mvs)?.best).toBe(0.8);
+  });
 });

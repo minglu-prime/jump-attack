@@ -90,9 +90,9 @@ export function heightPerLoad(jumps: FvJump[]): { loadKg: number; heightCm: numb
  * velocity rises; returns null otherwise.
  */
 export function fvProfile(massKg: number, hpoM: number, jumps: FvJump[]): FvProfile | null {
-  if (massKg <= 0 || hpoM <= 0) return null;
+  if (!Number.isFinite(massKg) || massKg <= 0 || !Number.isFinite(hpoM) || hpoM <= 0) return null;
   const points = heightPerLoad(jumps)
-    .filter((p) => p.heightCm > 0)
+    .filter((p) => Number.isFinite(p.loadKg) && p.loadKg >= 0 && Number.isFinite(p.heightCm) && p.heightCm > 0)
     .map((p) => ({ ...p, ...jumpForceVelocity(massKg, p.loadKg, p.heightCm / 100, hpoM) }));
   const n = points.length;
   if (n < 2) return null;
