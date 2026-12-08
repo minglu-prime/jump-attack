@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AccessibilityInfo, Animated, Easing, LayoutAnimation, Pressable, StyleSheet, Text, type PressableProps, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 
 import { motion } from '@/theme';
@@ -7,33 +7,62 @@ import { motion } from '@/theme';
 /** The one curve every transition eases out on (theme `motion.ease`). */
 export const ease = Easing.bezier(...motion.ease);
 
-// The setting, kept current for code that runs outside a component (nextLayout). Unknown (null) until the phone
-// answers, and treated as "less motion" until then: when in doubt, nothing moves.
+// Single app-wide subscription to the phone's Reduce Motion setting, shared by `nextLayout` and every
+// component via `useSyncExternalStore`. Unknown (null) until the phone answers, and treated as "less motion"
+// until then: when in doubt, nothing moves.
 let reduceMotionNow: boolean | null = null;
-AccessibilityInfo.isReduceMotionEnabled?.()
-  ?.then((r) => {
-    reduceMotionNow = r;
-  })
-  .catch(() => {});
-AccessibilityInfo.addEventListener?.('reduceMotionChanged', (r) => {
-  reduceMotionNow = r;
-});
+const reduceMotionListeners = new Set<() => void>();
+let reduceMotionQueryFn: typeof AccessibilityInfo.isReduceMotionEnabled | undefined;
+let reduceMotionSub: { remove?: () => void } | null = null;
+let reduceMotionEpoch = 0;
+
+function setReduceMotion(value: boolean | null) {
+  if (reduceMotionNow === value) return;
+  reduceMotionNow = value;
+  for (const listener of reduceMotionListeners) listener();
+}
+
+function syncReduceMotionSource() {
+  const queryFn = AccessibilityInfo.isReduceMotionEnabled;
+  if (reduceMotionSub && queryFn === reduceMotionQueryFn) return;
+  reduceMotionSub?.remove?.();
+  reduceMotionSub = null;
+  reduceMotionQueryFn = queryFn;
+  reduceMotionEpoch += 1;
+  const epoch = reduceMotionEpoch;
+  reduceMotionNow = null;
+  queryFn?.()
+    ?.then((r) => {
+      if (reduceMotionEpoch === epoch) setReduceMotion(r);
+    })
+    .catch((e) => {
+      console.warn('Could not read Reduce Motion setting:', e);
+      if (reduceMotionEpoch === epoch) setReduceMotion(false);
+    });
+  reduceMotionSub =
+    AccessibilityInfo.addEventListener?.('reduceMotionChanged', (r) => {
+      if (reduceMotionEpoch === epoch) setReduceMotion(r);
+    }) ?? { remove: () => {} };
+}
+
+syncReduceMotionSource();
+
+function subscribeReduceMotion(listener: () => void) {
+  syncReduceMotionSource();
+  reduceMotionListeners.add(listener);
+  return () => {
+    reduceMotionListeners.delete(listener);
+  };
+}
+
+function getReduceMotionSnapshot(): boolean | null {
+  if (AccessibilityInfo.isReduceMotionEnabled !== reduceMotionQueryFn) return null;
+  return reduceMotionNow;
+}
 
 /** Whether the phone's "Reduce Motion" setting is on; null until known. */
 export function useReduceMotion(): boolean | null {
-  const [reduce, setReduce] = useState<boolean | null>(null);
-  useEffect(() => {
-    let live = true;
-    AccessibilityInfo.isReduceMotionEnabled()
-      .catch(() => false)
-      .then((r) => live && setReduce(r));
-    const sub = AccessibilityInfo.addEventListener?.('reduceMotionChanged', (r) => live && setReduce(r));
-    return () => {
-      live = false;
-      sub?.remove();
-    };
-  }, []);
-  return reduce;
+  return useSyncExternalStore(subscribeReduceMotion, getReduceMotionSnapshot, getReduceMotionSnapshot);
 }
 
 /**
@@ -276,9 +305,9 @@ export function CountUp({
   style?: StyleProp<TextStyle>;
   render?: (text: string) => ReactNode;
 }) {
-  // The setting as last known app-wide until this component hears it: the first frame already shows the right start.
+  // Shared app-wide setting: once resolved, new counters start with the right setting on their very first frame.
   const heard = useReduceMotion();
-  const reduce = heard ?? reduceMotionNow;
+  const reduce = heard;
   const [shown, setShown] = useState<number | null>(null);
   // The number on screen between rolls: where the next roll starts.
   const [settled, setSettled] = useState(from);

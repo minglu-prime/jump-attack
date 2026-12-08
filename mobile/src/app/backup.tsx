@@ -1,5 +1,5 @@
 import { useSQLiteContext } from 'expo-sqlite';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Alert, Keyboard, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -18,25 +18,48 @@ export default function BackupScreen() {
   const sync = useSync();
   const [exporting, setExporting] = useState(false);
   const [restoring, setRestoring] = useState(false);
+  const exportingRef = useRef(false);
+  const restoringRef = useRef(false);
 
   async function exportFile() {
+    if (exportingRef.current) return;
+    exportingRef.current = true;
     setExporting(true);
     try {
       await shareBackupFile(await exportBackup(db));
+    } catch (e) {
+      console.error('Could not export backup:', e);
+      Alert.alert(tr('导出失败：{p}', { p: e instanceof Error ? e.message : String(e) }));
     } finally {
+      exportingRef.current = false;
       setExporting(false);
     }
   }
 
   async function restoreFile() {
-    const picked = await pickBackupText();
+    if (restoringRef.current) return;
+    let picked: string | null;
+    try {
+      picked = await pickBackupText();
+    } catch (e) {
+      console.error('Could not read backup file:', e);
+      Alert.alert(tr('没有恢复'), e instanceof Error ? e.message : String(e));
+      return;
+    }
     if (picked == null) return;
     const parsed = parseBackup(picked, LATEST_VERSION);
     if (!parsed.ok) {
       Alert.alert(tr('没有恢复'), parsed.problem);
       return;
     }
-    const current = await exportBackup(db);
+    let current: Awaited<ReturnType<typeof exportBackup>>;
+    try {
+      current = await exportBackup(db);
+    } catch (e) {
+      console.error('Could not inspect current database:', e);
+      Alert.alert(tr('没有恢复'), e instanceof Error ? e.message : String(e));
+      return;
+    }
     const made = parsed.backup.exported_at.slice(0, 10);
     Alert.alert(
       tr('用这份备份替换手机上的数据？'),
@@ -47,15 +70,24 @@ export default function BackupScreen() {
           text: tr('替换'),
           style: 'destructive',
           onPress: async () => {
+            if (restoringRef.current) return;
+            restoringRef.current = true;
             setRestoring(true);
-            const r = await restoreBackup(db, parsed.backup);
-            setRestoring(false);
-            if (!r.ok) {
-              Alert.alert(tr('没有恢复'), r.problem);
-              return;
+            try {
+              const r = await restoreBackup(db, parsed.backup);
+              if (!r.ok) {
+                Alert.alert(tr('没有恢复'), r.problem);
+                return;
+              }
+              await sync.dataReplaced();
+              Alert.alert(tr('已恢复'), sync.email ? tr('下次同步时会把它备份到云端。') : undefined);
+            } catch (e) {
+              console.error('Could not restore backup:', e);
+              Alert.alert(tr('没有恢复'), e instanceof Error ? e.message : String(e));
+            } finally {
+              restoringRef.current = false;
+              setRestoring(false);
             }
-            await sync.dataReplaced();
-            Alert.alert(tr('已恢复'), sync.email ? tr('下次同步时会把它备份到云端。') : undefined);
           },
         },
       ],
@@ -88,6 +120,7 @@ function CloudCard() {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState<'in' | 'up' | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const submitting = useRef(false);
 
   if (!sync.configured) {
     return (
@@ -120,10 +153,19 @@ function CloudCard() {
   }
 
   async function submit(kind: 'in' | 'up') {
+    if (submitting.current) return;
+    submitting.current = true;
     Keyboard.dismiss();
     setBusy(kind);
-    setProblem(await (kind === 'in' ? sync.signIn : sync.signUp)(email, password));
-    setBusy(null);
+    try {
+      setProblem(await (kind === 'in' ? sync.signIn : sync.signUp)(email, password));
+    } catch (e) {
+      console.error('Auth failed:', e);
+      setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      submitting.current = false;
+      setBusy(null);
+    }
   }
 
   const ready = email.includes('@') && password.length > 0;

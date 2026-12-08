@@ -4,29 +4,47 @@ import { getLang, tr, type Lang } from '@/i18n';
 export type ISODate = string;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Inclusive UTC ms bounds for 4-digit ISO calendar years (`0000-01-01` .. `9999-12-31`). */
+const MIN_ISO_MS = -62167219200000;
+const MAX_ISO_MS = 253402214400000;
 
 function utc(date: ISODate): number {
-  const [y, m, d] = date.split('-').map(Number);
+  const parts = date.split('-');
+  if (parts.length !== 3) return NaN;
+  const y = Number(parts[0]);
+  const m = Number(parts[1]);
+  const d = Number(parts[2]);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return NaN;
   return Date.UTC(y, m - 1, d);
 }
 
 function format(ms: number): ISODate {
-  return new Date(ms).toISOString().slice(0, 10);
+  if (!Number.isFinite(ms) || ms < MIN_ISO_MS || ms > MAX_ISO_MS) return '';
+  const dt = new Date(ms);
+  if (!Number.isFinite(dt.getTime())) return '';
+  return dt.toISOString().slice(0, 10);
 }
 
 /** The local calendar day of an instant. */
 export function toISODate(d: Date): ISODate {
+  if (!Number.isFinite(d.getTime())) return '';
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
 export function addDays(date: ISODate, n: number): ISODate {
-  return format(utc(date) + n * DAY_MS);
+  if (!Number.isFinite(n)) return '';
+  const base = utc(date);
+  if (!Number.isFinite(base)) return '';
+  return format(base + n * DAY_MS);
 }
 
 /** Whole days from `a` to `b` (negative when `b` is earlier). */
 export function daysBetween(a: ISODate, b: ISODate): number {
-  return Math.round((utc(b) - utc(a)) / DAY_MS);
+  const ua = utc(a);
+  const ub = utc(b);
+  if (!Number.isFinite(ua) || !Number.isFinite(ub)) return NaN;
+  return Math.round((ub - ua) / DAY_MS);
 }
 
 /** 1 = Monday … 7 = Sunday. */

@@ -11,7 +11,7 @@ import { Button } from '@/components/ui';
 import { exportAthlete, findSameAthlete, importAthlete } from '@/db/athleteData';
 import { listBodyMass, recordBodyMass } from '@/db/bodyMass';
 import { LATEST_VERSION } from '@/db/migrations';
-import { clearSavedVideoUris, createAthlete, updateAthlete, type Athlete } from '@/db/repo';
+import { clearSavedVideoUris, createAthlete, listVbtVideoUris, updateAthlete, type Athlete } from '@/db/repo';
 import { athleteName } from '@/domain/athletes';
 import { describeBackup, parseAthleteFile } from '@/domain/backup';
 import { CLEARANCE_CM, dunkLine, RIM_CM } from '@/domain/dunk';
@@ -29,7 +29,6 @@ import { colors, radius, text } from '@/theme';
 
 export default function Me() {
   const { current, reload } = useAthlete();
-  const sync = useOptionalSync();
   const topEdges = useTabTopEdges();
   // The profile as it was just saved; the form says so until it is edited or replaced (an import, another athlete).
   const [savedAs, setSavedAs] = useState<string | null>(null);
@@ -76,16 +75,7 @@ export default function Me() {
 
           <LanguagePicker />
 
-          <PressScale scale={0.98} onPress={() => router.push('/backup')} style={styles.athlete}>
-            <Icon name="cloud" size={18} color={sync?.conflict ? colors.warn : sync?.email ? colors.good : colors.textMuted} />
-            <Text style={styles.athleteName}>{tr('数据备份与同步')}</Text>
-            {sync && (
-              <Text style={[styles.syncState, sync.conflict ? styles.syncWarn : sync.email ? styles.syncOn : undefined]}>
-                {sync.conflict ? tr('有冲突待处理') : sync.email ? tr('已开启') : tr('仅存本机')}
-              </Text>
-            )}
-            <Icon name="chevronRight" size={18} color={colors.textMuted} />
-          </PressScale>
+          <SyncRow />
 
           <PressScale scale={0.98} onPress={() => router.push('/gemini')} style={styles.athlete}>
             <Icon name="gallery" size={18} color={colors.textMuted} />
@@ -102,6 +92,23 @@ export default function Me() {
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
+  );
+}
+
+/** Isolates sync status reads so background sync toggles do not re-render the rest of the profile screen. */
+function SyncRow() {
+  const sync = useOptionalSync();
+  return (
+    <PressScale scale={0.98} onPress={() => router.push('/backup')} style={styles.athlete}>
+      <Icon name="cloud" size={18} color={sync?.conflict ? colors.warn : sync?.email ? colors.good : colors.textMuted} />
+      <Text style={styles.athleteName}>{tr('数据备份与同步')}</Text>
+      {sync && (
+        <Text style={[styles.syncState, sync.conflict ? styles.syncWarn : sync.email ? styles.syncOn : undefined]}>
+          {sync.conflict ? tr('有冲突待处理') : sync.email ? tr('已开启') : tr('仅存本机')}
+        </Text>
+      )}
+      <Icon name="chevronRight" size={18} color={colors.textMuted} />
+    </PressScale>
   );
 }
 
@@ -144,6 +151,7 @@ function Athletes({ leaveProfile }: { leaveProfile: (go: () => void) => void }) 
 
   // A double tap, or Return plus the button, fires twice before the name box clears; only the first adds someone.
   const adding = useRef(false);
+  const transferBusy = useRef(false);
 
   async function add() {
     if (adding.current || !name.trim()) return;
@@ -153,23 +161,39 @@ function Athletes({ leaveProfile }: { leaveProfile: (go: () => void) => void }) 
       setName('');
       await reload();
       select(id);
+    } catch (e) {
+      console.error('Could not add athlete:', e);
+      Alert.alert(tr('保存失败'), e instanceof Error ? e.message : String(e));
     } finally {
       adding.current = false;
     }
   }
 
   async function exportFile() {
-    if (!current) return;
+    if (!current || transferBusy.current) return;
+    transferBusy.current = true;
     setBusy('export');
     try {
       await shareAthleteFile(await exportAthlete(db, current.id));
+    } catch (e) {
+      console.error('Could not export athlete:', e);
+      Alert.alert(tr('导出失败：{p}', { p: e instanceof Error ? e.message : String(e) }));
     } finally {
+      transferBusy.current = false;
       setBusy(null);
     }
   }
 
   async function importFile() {
-    const picked = await pickBackupText();
+    if (transferBusy.current) return;
+    let picked: string | null;
+    try {
+      picked = await pickBackupText();
+    } catch (e) {
+      console.error('Could not read athlete file:', e);
+      Alert.alert(tr('没有导入'), e instanceof Error ? e.message : String(e));
+      return;
+    }
     if (picked == null) return;
     const parsed = parseAthleteFile(picked, LATEST_VERSION);
     if (!parsed.ok) {
@@ -178,26 +202,43 @@ function Athletes({ leaveProfile }: { leaveProfile: (go: () => void) => void }) 
     }
     const file = parsed.file;
     const run = async (replace?: number) => {
+      if (transferBusy.current) return;
+      transferBusy.current = true;
       setBusy('import');
-      const r = await importAthlete(db, file, { replace });
-      setBusy(null);
-      if (!r.ok) {
-        Alert.alert(tr('没有导入'), r.problem);
-        return;
+      try {
+        const r = await importAthlete(db, file, { replace });
+        if (!r.ok) {
+          Alert.alert(tr('没有导入'), r.problem);
+          return;
+        }
+        await reload();
+        select(r.athleteId);
+      } catch (e) {
+        console.error('Could not import athlete:', e);
+        Alert.alert(tr('没有导入'), e instanceof Error ? e.message : String(e));
+      } finally {
+        transferBusy.current = false;
+        setBusy(null);
       }
-      await reload();
-      select(r.athleteId);
     };
-    const same = await findSameAthlete(db, file);
+    let same: Awaited<ReturnType<typeof findSameAthlete>>;
+    let here: string | null = null;
+    try {
+      same = await findSameAthlete(db, file);
+      if (same) here = describeBackup(await exportAthlete(db, same.id));
+    } catch (e) {
+      console.error('Could not inspect athlete before import:', e);
+      Alert.alert(tr('没有导入'), e instanceof Error ? e.message : String(e));
+      return;
+    }
     if (!same) {
       // Added next to everyone else, so nothing on the phone changes.
       await run();
       return;
     }
-    const here = describeBackup(await exportAthlete(db, same.id));
     Alert.alert(
       tr('更新{name}的数据？', { name: athleteName(same.name) }),
-      tr('文件里：{file}\n手机上现在：{here}\n\n{name}在这台手机上的记录会换成文件里的，只在这台手机上记的会没有，不能撤销；需要的话先导出一份。其他人的数据不受影响。', { file: describeBackup(file), here, name: athleteName(same.name) }),
+      tr('文件里：{file}\n手机上现在：{here}\n\n{name}在这台手机上的记录会换成文件里的，只在这台手机上记的会没有，不能撤销；需要的话先导出一份。其他人的数据不受影响。', { file: describeBackup(file), here: here!, name: athleteName(same.name) }),
       [
         { text: tr('取消'), style: 'cancel' },
         { text: tr('更新'), style: 'destructive', onPress: () => void run(same.id) },
@@ -338,24 +379,53 @@ function ProfileForm({ athlete, saved, onEdit, onSaved }: { athlete: Athlete; sa
 function OldVideos() {
   const db = useSQLiteContext();
   const [stored, setStored] = useState<{ count: number; bytes: number } | null>(null);
+  const [clearing, setClearing] = useState(false);
+  const clearingRef = useRef(false);
 
   useEffect(() => {
-    savedVideos().then(setStored, () => setStored(null));
-  }, []);
+    let alive = true;
+    listVbtVideoUris(db)
+      .then((uris) => savedVideos(new Set(uris)))
+      .then(
+        (info) => {
+          if (alive) setStored(info);
+        },
+        (e) => {
+          console.warn('Could not read saved videos:', e);
+          if (alive) setStored(null);
+        },
+      );
+    return () => {
+      alive = false;
+    };
+  }, [db]);
 
   if (!stored?.count) return null;
   const mb = Math.round(stored.bytes / 1e6);
 
   function confirmClear() {
+    if (clearingRef.current) return;
     Alert.alert(tr('清理旧录像？'), tr('删除 App 里保存的 {count} 段录像副本，释放约 {mb} MB。原视频还在相册里，测试成绩不受影响。', { count: stored!.count, mb }), [
       { text: tr('取消'), style: 'cancel' },
       {
         text: tr('清理'),
         style: 'destructive',
         onPress: async () => {
-          await deleteSavedVideos();
-          await clearSavedVideoUris(db);
-          setStored({ count: 0, bytes: 0 });
+          if (clearingRef.current) return;
+          clearingRef.current = true;
+          setClearing(true);
+          try {
+            const keepUris = new Set(await listVbtVideoUris(db));
+            await deleteSavedVideos(keepUris);
+            await clearSavedVideoUris(db);
+            setStored({ count: 0, bytes: 0 });
+          } catch (e) {
+            console.error('Could not clear saved videos:', e);
+            Alert.alert(tr('出错了'), e instanceof Error ? e.message : String(e));
+          } finally {
+            clearingRef.current = false;
+            setClearing(false);
+          }
         },
       },
     ]);
@@ -365,7 +435,7 @@ function OldVideos() {
     <View style={{ gap: 10 }}>
       <Text style={text.section}>{tr('存储')}</Text>
       <Text style={text.muted}>{tr('{count} 段旧录像，共 {mb} MB', { count: stored.count, mb })}</Text>
-      <Button label={tr('清理旧录像')} variant="secondary" onPress={confirmClear} />
+      <Button label={tr('清理旧录像')} variant="secondary" onPress={confirmClear} busy={clearing} />
     </View>
   );
 }

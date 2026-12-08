@@ -38,20 +38,14 @@ const WORDS = localized({
   [ATHLETE_FORMAT]: { notOurs: '这不是 Jump Attack 的运动员数据文件。', newer: '这份文件来自更新版本的 App，先更新 App 再导入。', broken: '文件里的' },
 });
 
-/** The tables of a file in `format`, checked row by row, or what is wrong with it. */
-function readTables(
-  text: string,
+/** Validates an already-parsed object in `format`, row by row, or returns what is wrong with it. */
+function readTablesFromObject(
+  data: unknown,
   format: typeof BACKUP_FORMAT | typeof ATHLETE_FORMAT,
   latestVersion: number,
 ): { ok: true; schema_version: number; exported_at: string; tables: Backup['tables'] } | { ok: false; problem: string; format?: unknown } {
   const words = WORDS[format];
   const notOurs = { ok: false, problem: words.notOurs } as const;
-  let data: unknown;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    return notOurs;
-  }
   if (!isObject(data)) return notOurs;
   if (data.format !== format) return { ...notOurs, format: data.format };
   if (!Number.isInteger(data.schema_version) || !isObject(data.tables)) return notOurs;
@@ -65,15 +59,41 @@ function readTables(
   return { ok: true, schema_version: data.schema_version as number, exported_at: typeof data.exported_at === 'string' ? data.exported_at : '', tables: tables as Backup['tables'] };
 }
 
-/** Reads a backup file's text, or a backup downloaded from the cloud. `latestVersion` is the schema this app migrates to. */
-export function parseBackup(text: string, latestVersion: number): BackupParse {
-  const read = readTables(text, BACKUP_FORMAT, latestVersion);
+/** The tables of a JSON file in `format`, checked row by row, or what is wrong with it. */
+function readTables(
+  text: string,
+  format: typeof BACKUP_FORMAT | typeof ATHLETE_FORMAT,
+  latestVersion: number,
+): { ok: true; schema_version: number; exported_at: string; tables: Backup['tables'] } | { ok: false; problem: string; format?: unknown } {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { ok: false, problem: WORDS[format].notOurs };
+  }
+  return readTablesFromObject(data, format, latestVersion);
+}
+
+/** Validates an already-parsed backup object (e.g. Postgres jsonb from Supabase) without re-serializing it. */
+export function parseBackupObject(raw: unknown, maxVersion: number): BackupParse {
+  const read = readTablesFromObject(raw, BACKUP_FORMAT, maxVersion);
   if (!read.ok) {
     // Restoring one athlete's file would replace everyone else on the phone with that one athlete.
     return read.format === ATHLETE_FORMAT ? { ok: false, problem: tr('这是单个运动员的数据文件，请在「我的 → 测试对象」里用「导入运动员」。') } : { ok: false, problem: read.problem };
   }
   if (!Array.isArray(read.tables.athlete) || read.tables.athlete.length === 0) return { ok: false, problem: tr('备份里没有测试对象。') };
   return { ok: true, backup: { format: BACKUP_FORMAT, schema_version: read.schema_version, exported_at: read.exported_at, tables: read.tables } };
+}
+
+/** Reads a backup file's text, or a backup downloaded from the cloud. `latestVersion` is the schema this app migrates to. */
+export function parseBackup(text: string, latestVersion: number): BackupParse {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { ok: false, problem: WORDS[BACKUP_FORMAT].notOurs };
+  }
+  return parseBackupObject(data, latestVersion);
 }
 
 export type AthleteFile = Omit<Backup, 'format'> & { format: typeof ATHLETE_FORMAT };

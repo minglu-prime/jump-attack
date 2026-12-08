@@ -11,16 +11,22 @@ import type { MetricDef } from '@/domain/metrics';
 import { tr } from '@/i18n';
 import { stageForGrabbing, unstage } from '@/media/frameGrabber';
 import { saveVideoToGallery } from '@/media/gallery';
+import { scriptJson } from '@/media/scriptJson';
 import { vbtReplayConfig } from '@/media/vbtReplayConfig';
 import { vbtReplayHtml } from '@/media/vbtReplayHtml';
 import { colors, radius } from '@/theme';
 
 type Web = WebView<Record<never, never>>;
 
+/** Room kept free on disk while exporting a video so iOS append never crashes on a full phone. */
+const RESERVE_BYTES = 50e6;
+/** Circuit breaker: stop reloading after this many WebView crashes to avoid infinite reload loops. */
+const MAX_RELOADS = 2;
+
 type Msg =
   | { type: 'ready' }
   | { type: 'progress'; done: number; total: number }
-  | { type: 'file'; mime: string; part: number; parts: number; data: string }
+  | { type: 'file'; mime: string; part: number; parts: number; data: string; totalBytes?: number }
   | { type: 'cancelled' }
   | { type: 'unsupported' }
   | { type: 'error'; message: string };
@@ -56,7 +62,12 @@ export const VbtReplayPlayer = forwardRef<VbtReplayHandle, Props>(function VbtRe
   const web = useRef<Web>(null);
   const file = useRef<File | null>(null);
   const pendingExport = useRef<{ target: 'gallery' | 'share'; resolve: (r: ExportOutcome) => void } | null>(null);
+  const writeQueue = useRef<Promise<void>>(Promise.resolve());
+  const exportFailed = useRef(false);
+  const reloadCountRef = useRef(0);
+  const pageReady = useRef(false);
   const [stage, setStage] = useState<{ page: string; dir: string } | null>(null);
+  const [crashedOut, setCrashedOut] = useState(false);
   const [speed, setSpeed] = useState<1 | 0.5>(1);
   const [state, setState] = useState<
     | { name: 'loading' | 'ready' | 'saving' }
@@ -78,13 +89,24 @@ export const VbtReplayPlayer = forwardRef<VbtReplayHandle, Props>(function VbtRe
       }),
     [def, loadKg, fileFps, date, overlay],
   );
+  const configRef = useRef(config);
+  configRef.current = config;
+  const stagedConfigRef = useRef<typeof config | null>(null);
 
+  const call = (js: string) => web.current?.injectJavaScript(`${js}; true;`);
+
+  // Stage the clip once per `uri`; overlay/load/date updates are pushed incrementally via injectJavaScript.
   useEffect(() => {
     let gone = false;
     let dir: string | null = null;
+    pageReady.current = false;
+    reloadCountRef.current = 0;
+    setCrashedOut(false);
     setState({ name: 'loading' });
     setStage(null);
-    stageForGrabbing(uri, (video) => vbtReplayHtml({ ...config, video }))
+    const initialConfig = configRef.current;
+    stagedConfigRef.current = initialConfig;
+    stageForGrabbing(uri, (video) => vbtReplayHtml({ ...initialConfig, video }))
       .then((s) => {
         if (gone) return unstage(s.dir);
         dir = s.dir;
@@ -98,9 +120,14 @@ export const VbtReplayPlayer = forwardRef<VbtReplayHandle, Props>(function VbtRe
       gone = true;
       if (dir) unstage(dir);
     };
-  }, [uri, config]);
+  }, [uri]);
 
-  const call = (js: string) => web.current?.injectJavaScript(`${js}; true;`);
+  useEffect(() => {
+    if (!pageReady.current || stagedConfigRef.current === config) return;
+    stagedConfigRef.current = config;
+    const { video: _unused, ...patch } = config;
+    call(`window.vbtReplay?.updateConfig(${scriptJson(patch)})`);
+  }, [config]);
 
   function dropFile() {
     try {
@@ -121,9 +148,20 @@ export const VbtReplayPlayer = forwardRef<VbtReplayHandle, Props>(function VbtRe
     if (state.name === 'loading') {
       return Promise.resolve({ ok: false, problem: tr('视频还在加载，稍等再导出') });
     }
+    if (crashedOut) {
+      // i18n-ignore
+      return Promise.resolve({ ok: false, problem: tr('轨迹回放页面反复中断，请稍后重试。') });
+    }
     if (pendingExport.current) {
       return Promise.resolve({ ok: false, problem: tr('正在导出中…') });
     }
+    const free = Paths.availableDiskSpace;
+    if (free != null && free < RESERVE_BYTES) {
+      const msg = tr('导出失败：{p}', { p: tr('手机存储空间不够了') });
+      setState({ name: 'problem', text: msg, retry: true });
+      return Promise.resolve({ ok: false, problem: msg });
+    }
+    exportFailed.current = false;
     setState({ name: 'exporting', done: 0, total: 1 });
     return new Promise<ExportOutcome>((resolve) => {
       pendingExport.current = { target, resolve };
@@ -132,6 +170,7 @@ export const VbtReplayPlayer = forwardRef<VbtReplayHandle, Props>(function VbtRe
   }
 
   function cancelExport() {
+    exportFailed.current = true;
     call('window.vbtReplay.cancel()');
     dropFile();
     settlePending({ ok: false, problem: tr('已取消导出') });
@@ -145,14 +184,25 @@ export const VbtReplayPlayer = forwardRef<VbtReplayHandle, Props>(function VbtRe
 
   function died() {
     const exporting = state.name === 'exporting' || pendingExport.current != null;
+    pageReady.current = false;
+    exportFailed.current = true;
     dropFile();
+    if (reloadCountRef.current >= MAX_RELOADS) {
+      // i18n-ignore
+      const msg = tr('轨迹回放页面反复中断，请稍后重试。');
+      setCrashedOut(true);
+      settlePending({ ok: false, problem: msg });
+      setState({ name: 'problem', text: msg });
+      return;
+    }
+    reloadCountRef.current += 1;
     const msg = tr('导出中断：手机把回放页面关掉了，页面重新加载后可以再导出一次。');
     settlePending({ ok: false, problem: msg });
     setState(exporting ? { name: 'problem', text: msg, retry: true } : { name: 'loading' });
     web.current?.reload();
   }
 
-  async function onMessage(e: WebViewMessageEvent) {
+  function onMessage(e: WebViewMessageEvent): Promise<void> | void {
     let m: Msg;
     try {
       m = JSON.parse(e.nativeEvent.data);
@@ -160,69 +210,108 @@ export const VbtReplayPlayer = forwardRef<VbtReplayHandle, Props>(function VbtRe
       return;
     }
     if (m.type === 'ready') {
+      pageReady.current = true;
       setState({ name: 'ready' });
-      return call(`window.vbtReplay.play(${speed})`);
+      if (stagedConfigRef.current !== configRef.current) {
+        stagedConfigRef.current = configRef.current;
+        const { video: _unused, ...patch } = configRef.current;
+        call(`window.vbtReplay?.updateConfig(${scriptJson(patch)})`);
+        return;
+      }
+      call(`window.vbtReplay.play(${speed})`);
+      return;
     }
-    if (m.type === 'progress') return setState({ name: 'exporting', done: m.done, total: m.total });
+    if (m.type === 'progress') {
+      setState({ name: 'exporting', done: m.done, total: m.total });
+      return;
+    }
     if (m.type === 'cancelled') {
       settlePending({ ok: false, problem: tr('已取消导出') });
-      return setState({ name: 'ready' });
+      setState({ name: 'ready' });
+      return;
     }
     if (m.type === 'unsupported') {
       const msg = tr('这台手机的系统录不了这个画面。可以点「再放一次」，用系统录屏录下来。');
       settlePending({ ok: false, problem: msg });
-      return setState({ name: 'problem', text: msg });
+      setState({ name: 'problem', text: msg });
+      return;
     }
     if (m.type === 'error') {
       const msg = tr('出错了：{message}', { message: m.message });
       settlePending({ ok: false, problem: msg });
-      return setState({ name: 'problem', text: msg, retry: true });
+      setState({ name: 'problem', text: msg, retry: true });
+      return;
     }
 
-    const mp4 = m.mime.includes('mp4');
-    try {
-      if (m.part === 0) {
-        file.current = new File(Paths.cache, `jump-attack-vbt-${def.code}-${Date.now()}.${mp4 ? 'mp4' : 'webm'}`);
-        file.current.create({ overwrite: true });
+    const partMsg = m;
+    // Serialize all async File.write() + share/gallery calls so chunks never race or get deleted before flushing.
+    const nextTask = writeQueue.current.then(async () => {
+      if (partMsg.part === 0) exportFailed.current = false;
+      if (exportFailed.current) {
+        call(`window.vbtReplay?.ack(${partMsg.part}, false)`);
+        return;
       }
-      if (!file.current) return;
-      file.current.write(m.data, m.part === 0 ? { encoding: 'base64' } : { encoding: 'base64', append: true });
-    } catch (err) {
-      dropFile();
-      const msg = tr('导出失败：{p}', { p: err instanceof Error ? err.message : String(err) });
-      settlePending({ ok: false, problem: msg });
-      return setState({ name: 'problem', text: msg, retry: true });
-    }
-    if (m.part < m.parts - 1) return;
-
-    const target = pendingExport.current?.target ?? 'gallery';
-    setState({ name: 'saving' });
-    try {
-      if (target === 'gallery') {
-        const saved = await saveVideoToGallery(file.current.uri);
-        if (!saved.ok) {
-          settlePending(saved);
-          setState({ name: 'problem', text: saved.problem, retry: true });
+      const mp4 = partMsg.mime.includes('mp4');
+      try {
+        const free = Paths.availableDiskSpace;
+        const needed = partMsg.part === 0 && partMsg.totalBytes != null ? partMsg.totalBytes : Math.ceil(partMsg.data.length * 0.75);
+        if (free != null && free < needed + RESERVE_BYTES) {
+          throw new Error(tr('手机存储空间不够了'));
+        }
+        if (partMsg.part === 0) {
+          file.current = new File(Paths.cache, `jump-attack-vbt-${def.code}-${Date.now()}.${mp4 ? 'mp4' : 'webm'}`);
+          file.current.create({ overwrite: true });
+        }
+        if (!file.current) {
+          call(`window.vbtReplay?.ack(${partMsg.part}, false)`);
           return;
         }
-        settlePending({ ok: true });
-        setState({ name: 'saved', text: tr('已保存到系统相册') });
-      } else {
-        await Sharing.shareAsync(file.current.uri, {
-          mimeType: mp4 ? 'video/mp4' : 'video/webm',
-          UTI: mp4 ? 'public.mpeg-4' : 'org.webmproject.webm',
-          dialogTitle: tr('保存或分享视频'),
-        });
-        settlePending({ ok: true });
-        setState({ name: 'ready' });
+        await file.current.write(partMsg.data, partMsg.part === 0 ? { encoding: 'base64' } : { encoding: 'base64', append: true });
+        call(`window.vbtReplay?.ack(${partMsg.part}, true)`);
+      } catch (err) {
+        exportFailed.current = true;
+        dropFile();
+        call(`window.vbtReplay?.ack(${partMsg.part}, false)`);
+        const msg = tr('导出失败：{p}', { p: err instanceof Error ? err.message : String(err) });
+        settlePending({ ok: false, problem: msg });
+        setState({ name: 'problem', text: msg, retry: true });
+        return;
       }
-    } catch (err) {
-      const msg = tr('分享失败：{p}', { p: err instanceof Error ? err.message : String(err) });
-      settlePending({ ok: false, problem: msg });
-      setState({ name: 'problem', text: msg, retry: true });
-    } finally {
-      dropFile();
-    }
+      if (partMsg.part < partMsg.parts - 1) return;
+
+      const target = pendingExport.current?.target ?? 'gallery';
+      setState({ name: 'saving' });
+      try {
+        if (target === 'gallery') {
+          const saved = await saveVideoToGallery(file.current.uri);
+          if (!saved.ok) {
+            settlePending(saved);
+            setState({ name: 'problem', text: saved.problem, retry: true });
+            return;
+          }
+          settlePending({ ok: true });
+          setState({ name: 'saved', text: tr('已保存到系统相册') });
+        } else {
+          await Sharing.shareAsync(file.current.uri, {
+            mimeType: mp4 ? 'video/mp4' : 'video/webm',
+            UTI: mp4 ? 'public.mpeg-4' : 'org.webmproject.webm',
+            dialogTitle: tr('保存或分享视频'),
+          });
+          settlePending({ ok: true });
+          setState({ name: 'ready' });
+        }
+      } catch (err) {
+        const msg = tr('分享失败：{p}', { p: err instanceof Error ? err.message : String(err) });
+        settlePending({ ok: false, problem: msg });
+        setState({ name: 'problem', text: msg, retry: true });
+      } finally {
+        dropFile();
+      }
+    });
+    writeQueue.current = nextTask.catch((err) => {
+      console.error('VBT export write queue error:', err);
+    });
+    return nextTask;
   }
 
   function pickSpeed(next: 1 | 0.5) {
@@ -231,12 +320,12 @@ export const VbtReplayPlayer = forwardRef<VbtReplayHandle, Props>(function VbtRe
   }
 
   const exporting = state.name === 'exporting' || state.name === 'saving';
-  const canExport = state.name === 'ready' || state.name === 'saved' || (state.name === 'problem' && state.retry === true);
+  const canExport = !crashedOut && (state.name === 'ready' || state.name === 'saved' || (state.name === 'problem' && state.retry === true));
 
   return (
     <View style={[styles.wrap, style]}>
       <View style={[styles.stage, { height }]}>
-        {stage ? (
+        {stage && !crashedOut ? (
           <WebView<Record<never, never>>
             ref={web}
             source={{ uri: stage.page }}

@@ -18,6 +18,8 @@ describe('flightTimeFromFrames', () => {
 
   it('rejects non-positive fps', () => {
     expect(() => flightTimeFromFrames(0, 10, 0)).toThrow();
+    expect(() => flightTimeFromFrames(0, 10, Number.NaN)).toThrow();
+    expect(() => flightTimeFromFrames(0, 10, Number.POSITIVE_INFINITY)).toThrow();
   });
 });
 
@@ -39,6 +41,12 @@ describe('measureFromMarks', () => {
   ] as const)('flags %o as %s', (marks, problem) => {
     expect(measureFromMarks(marks)).toEqual({ ok: false, problem });
   });
+
+  it('rejects NaN and Infinity frames instead of returning ok with NaN', () => {
+    expect(measureFromMarks({ takeoffFrame: Number.NaN, landingFrame: 252, fps: 240 }).ok).toBe(false);
+    expect(measureFromMarks({ takeoffFrame: 120, landingFrame: Number.NaN, fps: 240 }).ok).toBe(false);
+    expect(measureFromMarks({ takeoffFrame: 120, landingFrame: Number.POSITIVE_INFINITY, fps: 240 }).ok).toBe(false);
+  });
 });
 
 describe('rsi', () => {
@@ -49,6 +57,11 @@ describe('rsi', () => {
 
   it('flight method: flight / contact', () => {
     expect(rsi(0.2, 0.4, 'flight')).toBeCloseTo(2);
+  });
+
+  it('rejects non-finite contact time', () => {
+    expect(() => rsi(Number.NaN, 0.4)).toThrow();
+    expect(() => rsi(Number.POSITIVE_INFINITY, 0.4)).toThrow();
   });
 });
 
@@ -110,5 +123,10 @@ describe('fileFpsFromFrameTimes', () => {
   it('needs a handful of frames', () => {
     expect(fileFpsFromFrameTimes([0, 1 / 30, 2 / 30])).toBeNull();
     expect(fileFpsFromFrameTimes([0, 0, 0, 0, 0, 0])).toBeNull();
+  });
+
+  it('handles very long frame time arrays without call stack overflow', () => {
+    const many = Array.from({ length: 150_000 }, (_, i) => i / 240);
+    expect(fileFpsFromFrameTimes(many)).toBe(240);
   });
 });

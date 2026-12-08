@@ -25,6 +25,8 @@ export type FrameReaderHandle = {
 
 /** The page answers every seek within a few seconds; this long without a word means it is stuck. */
 const SILENCE_MS = 30000;
+/** Circuit breaker: stop reloading after this many crashes to prevent infinite reload loops. */
+const MAX_RELOADS = 2;
 
 /**
  * Reads frames out of a clip for the analysis screen: the same page as automatic marking (media/frameGrabberHtml) in a
@@ -38,6 +40,8 @@ export const FrameReader = forwardRef<FrameReaderHandle, { uri: string; fileFps:
     const job = useRef<{ id: number; got: Grey[]; resolve: (g: Grey[]) => void; reject: (e: Error) => void; progress?: (n: number) => void } | null>(null);
     const nextId = useRef(1);
     const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const reloadCountRef = useRef(0);
+    const crashedOut = useRef(false);
     const handlers = useRef({ onReady, onError });
     useEffect(() => {
       handlers.current = { onReady, onError };
@@ -46,6 +50,8 @@ export const FrameReader = forwardRef<FrameReaderHandle, { uri: string; fileFps:
     useEffect(() => {
       let gone = false;
       let dir: string | null = null;
+      reloadCountRef.current = 0;
+      crashedOut.current = false;
       stageForGrabbing(uri, (video) => frameGrabberHtml({ video, bg: colors.text, accent: colors.rim }))
         .then((s) => {
           if (gone) return unstage(s.dir);
@@ -67,12 +73,18 @@ export const FrameReader = forwardRef<FrameReaderHandle, { uri: string; fileFps:
       handlers.current.onError();
     }
 
-    /** iOS ended the page (memory, or the app in the background): a read under way has failed; load it again for the next. */
+    /** iOS/Android ended the page (memory, or the app in the background): reload up to MAX_RELOADS times, then degrade cleanly. */
     function died() {
       const reading = job.current != null;
       if (timer.current) clearTimeout(timer.current);
       job.current?.reject(new Error('frame reader stopped'));
       job.current = null;
+      if (reloadCountRef.current >= MAX_RELOADS) {
+        crashedOut.current = true;
+        handlers.current.onError();
+        return;
+      }
+      reloadCountRef.current += 1;
       web.current?.reload();
       if (reading) handlers.current.onError();
     }
@@ -84,6 +96,7 @@ export const FrameReader = forwardRef<FrameReaderHandle, { uri: string; fileFps:
 
     useImperativeHandle(ref, () => ({
       read(req, onProgress) {
+        if (crashedOut.current) return Promise.reject(new Error('frame reader stopped'));
         return new Promise<Grey[]>((resolve, reject) => {
           const id = nextId.current++;
           job.current = { id, got: [], resolve, reject, progress: onProgress };

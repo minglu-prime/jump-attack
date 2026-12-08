@@ -11,7 +11,7 @@ import { openMemoryDb } from '@/db/testing/memoryDb';
 import { backupHash as mockHash, type Backup } from '@/domain/backup';
 import type { CloudBackups } from '@/sync/cloud';
 
-import { SyncProvider, useSync } from '../sync';
+import { SyncProvider, useSync, useSyncEpoch } from '../sync';
 
 let mockDb = openMemoryDb();
 jest.mock('expo-sqlite', () => ({ useSQLiteContext: () => mockDb }));
@@ -126,4 +126,80 @@ it('asks once which side to keep when the phone already has other data, and does
   });
   expect((await listAthletes(mockDb)).map((a) => a.name)).toEqual(['我自己', '队友']);
   expect(probe.seen?.conflict).toBeNull();
+});
+
+it('does not re-render useSyncEpoch consumers when busy/status toggles during sync', async () => {
+  mockCloudBackup = null;
+  mockDb = await phoneWithData();
+  const tracker = { renders: 0, last: -1 };
+  function EpochOnly() {
+    const epoch = useSyncEpoch();
+    useEffect(() => {
+      tracker.renders += 1;
+      tracker.last = epoch;
+    });
+    return null;
+  }
+
+  await act(async () => {
+    create(
+      <SyncProvider remountChildren={false}>
+        <Probe />
+        <EpochOnly />
+      </SyncProvider>,
+    );
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  const afterInitial = tracker.renders;
+  expect(tracker.last).toBe(0);
+
+  await act(async () => {
+    await probe.seen?.syncNow();
+  });
+  expect(tracker.renders).toBe(afterInitial);
+
+  await act(async () => {
+    await probe.seen?.dataReplaced();
+  });
+  expect(tracker.last).toBe(1);
+  expect(tracker.renders).toBe(afterInitial + 1);
+});
+
+it('releases the sync lock and reports an error when syncWithCloud throws, so a later sync still runs', async () => {
+  mockCloudBackup = null;
+  mockDb = await phoneWithData();
+  const syncMod = jest.requireActual('@/sync/sync');
+  const spy = jest.spyOn(syncMod, 'syncWithCloud').mockRejectedValueOnce(new Error('boom'));
+  const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+  await open();
+  expect(probe.seen?.busy).toBe(false);
+  expect(probe.seen?.status).toContain('boom');
+
+  await act(async () => {
+    await probe.seen?.syncNow();
+  });
+  expect(mockUpload).toHaveBeenCalledTimes(1);
+  expect(probe.seen?.busy).toBe(false);
+  expect(probe.seen?.status).toMatch(/^已备份到云端 · /);
+  spy.mockRestore();
+  errSpy.mockRestore();
+});
+
+it('catches signOut errors and shows an alert instead of rejecting unhandled', async () => {
+  mockCloudBackup = null;
+  mockDb = await phoneWithData();
+  const signOut = jest.fn().mockRejectedValueOnce(new Error('network down'));
+  (mockAuth as Record<string, unknown>).signOut = signOut;
+  const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+  await open();
+  await act(async () => {
+    await probe.seen?.signOut();
+  });
+  expect(alerts.some((a) => a.title === '出错了')).toBe(true);
+  delete (mockAuth as Record<string, unknown>).signOut;
+  errSpy.mockRestore();
 });

@@ -3,6 +3,8 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { toISODate, type ISODate } from '@/domain/dates';
 import { RECOVERY_CODES, type RecoveryDay, type RecoveryKey } from '@/domain/recovery';
 
+import { withWriteTx } from './lock';
+
 const KEYS = Object.keys(RECOVERY_CODES) as RecoveryKey[];
 
 /** Recovery values are one test session per metric per day, so they share history and trends with every other test. */
@@ -47,7 +49,7 @@ export async function saveRecoveryDay(
   day: RecoveryDay,
   sources: Partial<Record<RecoveryKey, RecoverySource>> = {},
 ): Promise<void> {
-  await db.withTransactionAsync(async () => {
+  await withWriteTx(db, async () => {
     for (const key of KEYS) {
       const code = RECOVERY_CODES[key];
       const id = daySessionId(athleteId, code, day.date);

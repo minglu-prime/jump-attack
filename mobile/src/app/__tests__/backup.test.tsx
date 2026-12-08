@@ -200,3 +200,67 @@ it('never shows code paths or keys to the person using the app', async () => {
   const r = await render();
   expect(texts(r.root)).not.toMatch(/config\.ts|Supabase|key/);
 });
+
+it('shows an error alert and unlocks when restoreBackup or shareBackupFile throws', async () => {
+  await usedPhone();
+  const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+  mockShare.mockRejectedValueOnce(new Error('share failed'));
+  const r = await render();
+  await press(r.root, '导出备份文件');
+  expect(alerts.some((a) => a.title.includes('导出失败') && a.title.includes('share failed'))).toBe(true);
+
+  // Subsequent export still works after failure.
+  alerts = [];
+  await press(r.root, '导出备份文件');
+  expect(mockShare).toHaveBeenCalledTimes(2);
+  const [uri] = mockShare.mock.calls[1];
+
+  const backupDb = jest.requireActual('@/db/backup');
+  const restoreSpy = jest.spyOn(backupDb, 'restoreBackup').mockRejectedValueOnce(new Error('disk error'));
+  mockPicked = uri;
+  await press(r.root, '从备份文件恢复');
+  await act(async () => {
+    await alerts[0].buttons?.find((b) => b.text === '替换')?.onPress?.();
+  });
+  expect(alerts.some((a) => a.title === '没有恢复' && String(a.message).includes('disk error'))).toBe(true);
+
+  // Lock was released in finally: another restore succeeds.
+  alerts = [];
+  await press(r.root, '从备份文件恢复');
+  await act(async () => {
+    await alerts[0].buttons?.find((b) => b.text === '替换')?.onPress?.();
+  });
+  expect(alerts.some((a) => a.title === '已恢复')).toBe(true);
+
+  restoreSpy.mockRestore();
+  errSpy.mockRestore();
+});
+
+it('prevents concurrent restoreBackup runs when confirm is tapped twice', async () => {
+  await usedPhone();
+  const r = await render();
+  await press(r.root, '导出备份文件');
+  const [uri] = mockShare.mock.calls[0];
+  mockPicked = uri;
+
+  let release!: () => void;
+  const backupDb = jest.requireActual('@/db/backup');
+  const restoreSpy = jest.spyOn(backupDb, 'restoreBackup').mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve({ ok: true });
+      }),
+  );
+
+  await press(r.root, '从备份文件恢复');
+  const confirm = alerts[0].buttons?.find((b) => b.text === '替换')?.onPress;
+  await act(async () => {
+    const p1 = confirm?.();
+    const p2 = confirm?.();
+    release();
+    await Promise.all([p1, p2]);
+  });
+  expect(restoreSpy).toHaveBeenCalledTimes(1);
+  restoreSpy.mockRestore();
+});

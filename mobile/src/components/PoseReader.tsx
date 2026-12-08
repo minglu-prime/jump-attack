@@ -33,6 +33,8 @@ export type PoseReaderHandle = {
 
 /** The page answers every frame within a second or two, and starts the model within several; this long without a word means it is stuck. */
 const SILENCE_MS = 30000;
+/** Circuit breaker: stop reloading after this many crashes to prevent infinite reload loops. */
+const MAX_RELOADS = 2;
 
 /**
  * Reads people's poses out of a clip for the technique analysis: the pose page (media/poseReaderHtml.ts) in a WebView,
@@ -50,6 +52,8 @@ export const PoseReader = forwardRef<PoseReaderHandle, { uri: string; fileFps: n
     /** Whether the page has said it has the clip since it was loaded: a request made before then waits for it. */
     const loaded = useRef(false);
     const waiting = useRef<string | null>(null);
+    const reloadCountRef = useRef(0);
+    const crashedOut = useRef(false);
     const handlers = useRef({ onReady, onError });
     useEffect(() => {
       handlers.current = { onReady, onError };
@@ -58,6 +62,8 @@ export const PoseReader = forwardRef<PoseReaderHandle, { uri: string; fileFps: n
     useEffect(() => {
       let gone = false;
       let dir: string | null = null;
+      reloadCountRef.current = 0;
+      crashedOut.current = false;
       stagePosePage((clip) => poseReaderHtml({ video: clip!, bg: colors.text, accent: colors.rim }), uri)
         .then((s) => {
           if (gone) return unstagePosePage(s.dir);
@@ -79,7 +85,7 @@ export const PoseReader = forwardRef<PoseReaderHandle, { uri: string; fileFps: n
       handlers.current.onError(message);
     }
 
-    /** iOS ended the page (memory, or the app in the background): a read under way has failed; load it again for the next. */
+    /** iOS/Android ended the page (memory, or the app in the background): reload up to MAX_RELOADS times, then degrade cleanly. */
     function died() {
       const reading = job.current != null;
       const message = tr('手机把识别页面关掉了');
@@ -89,6 +95,12 @@ export const PoseReader = forwardRef<PoseReaderHandle, { uri: string; fileFps: n
       job.current = null;
       loaded.current = false;
       waiting.current = null;
+      if (reloadCountRef.current >= MAX_RELOADS) {
+        crashedOut.current = true;
+        handlers.current.onError(message);
+        return;
+      }
+      reloadCountRef.current += 1;
       web.current?.reload();
       if (reading) handlers.current.onError(message);
     }
@@ -99,6 +111,7 @@ export const PoseReader = forwardRef<PoseReaderHandle, { uri: string; fileFps: n
     }
 
     function ask(call: string, req: Record<string, unknown>, onProgress?: (n: number) => void) {
+      if (crashedOut.current) return Promise.reject(new Error(tr('手机把识别页面关掉了')));
       return new Promise<WireFrame[]>((resolve, reject) => {
         const id = nextId.current++;
         job.current = { id, got: [], resolve, reject, progress: onProgress };

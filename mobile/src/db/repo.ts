@@ -3,6 +3,9 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { best, getMetric, type MetricDef } from '@/domain/metrics';
 import { timingOf, type Timing } from '@/domain/timing';
 
+import { safeJsonObject } from './json';
+import { withWriteTx } from './lock';
+
 export type Athlete = {
   id: number;
   name: string;
@@ -60,27 +63,31 @@ export async function getAthlete(db: SQLiteDatabase, id: number): Promise<Athlet
 }
 
 export async function createAthlete(db: SQLiteDatabase, name: string): Promise<number> {
-  const r = await db.runAsync('INSERT INTO athlete (name) VALUES (?)', name);
-  return r.lastInsertRowId;
+  return withWriteTx(db, async () => {
+    const r = await db.runAsync('INSERT INTO athlete (name) VALUES (?)', name);
+    return r.lastInsertRowId;
+  });
 }
 
 export async function updateAthlete(db: SQLiteDatabase, a: Athlete): Promise<void> {
-  await db.runAsync(
-    'UPDATE athlete SET name = ?, body_mass_kg = ?, standing_reach_cm = ?, leg_length_cm = ?, squat_height_cm = ?, rim_height_cm = ?, dunk_clearance_cm = ?, goal_date = ? WHERE id = ?',
-    a.name,
-    a.body_mass_kg,
-    a.standing_reach_cm,
-    a.leg_length_cm,
-    a.squat_height_cm,
-    a.rim_height_cm,
-    a.dunk_clearance_cm,
-    a.goal_date ?? null,
-    a.id,
-  );
+  await withWriteTx(db, async () => {
+    await db.runAsync(
+      'UPDATE athlete SET name = ?, body_mass_kg = ?, standing_reach_cm = ?, leg_length_cm = ?, squat_height_cm = ?, rim_height_cm = ?, dunk_clearance_cm = ?, goal_date = ? WHERE id = ?',
+      a.name,
+      a.body_mass_kg,
+      a.standing_reach_cm,
+      a.leg_length_cm,
+      a.squat_height_cm,
+      a.rim_height_cm,
+      a.dunk_clearance_cm,
+      a.goal_date ?? null,
+      a.id,
+    );
+  });
 }
 
-/** Creates the session row on first use, so abandoned captures leave nothing behind. */
-export async function ensureSession(db: SQLiteDatabase, sessionId: string, athleteId: number, metricCode: string): Promise<void> {
+/** Transaction-local helper for callers already inside `withWriteTx`. */
+export async function ensureSessionInTx(db: SQLiteDatabase, sessionId: string, athleteId: number, metricCode: string): Promise<void> {
   await db.runAsync(
     'INSERT OR IGNORE INTO test_session (id, athlete_id, metric_code, started_at) VALUES (?, ?, ?, ?)',
     sessionId,
@@ -90,11 +97,16 @@ export async function ensureSession(db: SQLiteDatabase, sessionId: string, athle
   );
 }
 
+/** Creates the session row on first use, so abandoned captures leave nothing behind. */
+export async function ensureSession(db: SQLiteDatabase, sessionId: string, athleteId: number, metricCode: string): Promise<void> {
+  await withWriteTx(db, () => ensureSessionInTx(db, sessionId, athleteId, metricCode));
+}
+
 export type NewTrial = Omit<Trial, 'id' | 'created_at' | 'flight_ms' | 'fps' | 'takeoff_frame' | 'landing_frame' | 'video_uri' | 'load_kg' | 'detail'> &
   Partial<Pick<Trial, 'flight_ms' | 'fps' | 'takeoff_frame' | 'landing_frame' | 'video_uri' | 'load_kg' | 'detail'>>;
 
-/** Video marks are stored as frames: take-off/landing for jumps, start/finish for interval tests. */
-export async function addTrial(db: SQLiteDatabase, t: NewTrial): Promise<number> {
+/** Transaction-local helper for callers already inside `withWriteTx`. */
+export async function addTrialInTx(db: SQLiteDatabase, t: NewTrial): Promise<number> {
   const r = await db.runAsync(
     `INSERT INTO trial (session_id, value, flight_ms, fps, takeoff_frame, landing_frame, video_uri, load_kg, detail)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -111,29 +123,63 @@ export async function addTrial(db: SQLiteDatabase, t: NewTrial): Promise<number>
   return r.lastInsertRowId;
 }
 
-export async function deleteTrial(db: SQLiteDatabase, id: number): Promise<void> {
+/** Video marks are stored as frames: take-off/landing for jumps, start/finish for interval tests. */
+export async function addTrial(db: SQLiteDatabase, t: NewTrial): Promise<number> {
+  return withWriteTx(db, () => addTrialInTx(db, t));
+}
+
+/** Transaction-local helper for callers already inside `withWriteTx`. */
+export async function deleteTrialInTx(db: SQLiteDatabase, id: number): Promise<void> {
+  const row = await db.getFirstAsync<{ session_id: string }>('SELECT session_id FROM trial WHERE id = ?', id);
   await db.runAsync('DELETE FROM trial WHERE id = ?', id);
-  // Drop the session too once its last attempt is gone.
-  await db.runAsync('DELETE FROM test_session WHERE id NOT IN (SELECT DISTINCT session_id FROM trial)');
+  // Drop only this trial's session once its last attempt is gone, never touching unrelated empty sessions.
+  if (row?.session_id) {
+    await db.runAsync('DELETE FROM test_session WHERE id = ? AND NOT EXISTS (SELECT 1 FROM trial WHERE session_id = ?)', row.session_id, row.session_id);
+  }
+}
+
+export async function deleteTrial(db: SQLiteDatabase, id: number): Promise<void> {
+  await withWriteTx(db, () => deleteTrialInTx(db, id));
 }
 
 /** Corrects a typed-in attempt. */
 export async function updateTrialValue(db: SQLiteDatabase, id: number, value: number): Promise<void> {
-  await db.runAsync('UPDATE trial SET value = ? WHERE id = ?', value, id);
+  await withWriteTx(db, async () => {
+    await db.runAsync('UPDATE trial SET value = ? WHERE id = ?', value, id);
+  });
 }
 
 /** Folder the app used to copy every marked video into; see media/videos.ts. */
 export const SAVED_VIDEO_DIR = '/videos/';
 
-/** Drops references to the app's own video copies once they are deleted. Returns how many trials pointed at one. */
+/**
+ * Drops references to old non-VBT copies in `/videos/` once deleted. VBT trials (`vbt_%`) keep their video URIs so
+ * active bar-path replays are never orphaned by old-video cleanup.
+ */
 export async function clearSavedVideoUris(db: SQLiteDatabase): Promise<number> {
-  const r = await db.runAsync("UPDATE trial SET video_uri = NULL WHERE instr(video_uri, ?) > 0", SAVED_VIDEO_DIR);
-  return r.changes;
+  return withWriteTx(db, async () => {
+    const r = await db.runAsync(
+      `UPDATE trial SET video_uri = NULL
+       WHERE instr(video_uri, ?) > 0
+         AND session_id IN (SELECT id FROM test_session WHERE metric_code NOT LIKE 'vbt_%')`,
+      SAVED_VIDEO_DIR,
+    );
+    return r.changes;
+  });
+}
+
+/** Video URIs currently referenced by any VBT trial, so cleanup routines can keep those files on disk. */
+export async function listVbtVideoUris(db: SQLiteDatabase): Promise<string[]> {
+  const rows = await db.getAllAsync<{ video_uri: string }>(
+    `SELECT t.video_uri FROM trial t JOIN test_session s ON s.id = t.session_id
+     WHERE s.metric_code LIKE 'vbt_%' AND t.video_uri IS NOT NULL`,
+  );
+  return rows.map((r) => r.video_uri);
 }
 
 export async function listTrials(db: SQLiteDatabase, sessionId: string): Promise<Trial[]> {
   const rows = await db.getAllAsync<Omit<Trial, 'detail'> & { detail: string | null }>('SELECT * FROM trial WHERE session_id = ? ORDER BY id', sessionId);
-  return rows.map((r) => ({ ...r, detail: r.detail ? JSON.parse(r.detail) : null }));
+  return rows.map((r) => ({ ...r, detail: r.detail ? safeJsonObject(r.detail, 'trial', r.id, 'detail') : null }));
 }
 
 /**
@@ -150,12 +196,23 @@ export async function listSessionResults(
   if (aggregate === 'top3') {
     const order = lowerIsBetter ? 'ASC' : 'DESC';
     return db.getAllAsync<SessionResult>(
-      `SELECT s.id AS session_id, s.metric_code, s.started_at, AVG(CASE WHEN t.rank <= 3 THEN t.value END) AS best, COUNT(t.id) AS trials
-       FROM test_session s
-       JOIN (SELECT id, session_id, value, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY value ${order}) AS rank FROM trial) t ON t.session_id = s.id
-       WHERE s.athlete_id = ? AND s.metric_code = ?
-       GROUP BY s.id
-       ORDER BY s.started_at`,
+      `WITH filtered AS (
+         SELECT id, metric_code, started_at
+         FROM test_session
+         WHERE athlete_id = ? AND metric_code = ?
+       ),
+       ranked AS (
+         SELECT f.id AS session_id, f.metric_code, f.started_at, t.id AS trial_id, t.value,
+                ROW_NUMBER() OVER (PARTITION BY t.session_id ORDER BY t.value ${order}) AS rank
+         FROM filtered f
+         JOIN trial t ON t.session_id = f.id
+       )
+       SELECT session_id, metric_code, started_at,
+              AVG(CASE WHEN rank <= 3 THEN value END) AS best,
+              COUNT(trial_id) AS trials
+       FROM ranked
+       GROUP BY session_id
+       ORDER BY started_at`,
       athleteId,
       metricCode,
     );
@@ -192,24 +249,24 @@ export async function listSessionValues(db: SQLiteDatabase, athleteId: number, m
 
 /** How each session of a metric was timed (domain/timing.ts), read from its first attempt. */
 export async function sessionTimings(db: SQLiteDatabase, athleteId: number, metricCode: string): Promise<Record<string, Timing>> {
-  const rows = await db.getAllAsync<{ session_id: string; detail: string | null }>(
-    `SELECT t.session_id, t.detail FROM trial t JOIN test_session s ON s.id = t.session_id
+  const rows = await db.getAllAsync<{ id: number; session_id: string; detail: string | null }>(
+    `SELECT t.id, t.session_id, t.detail FROM trial t JOIN test_session s ON s.id = t.session_id
      WHERE s.athlete_id = ? AND s.metric_code = ?
      ORDER BY t.id`,
     athleteId,
     metricCode,
   );
   const out: Record<string, Timing> = {};
-  for (const r of rows) out[r.session_id] ??= timingOf(r.detail ? JSON.parse(r.detail) : null);
+  for (const r of rows) out[r.session_id] ??= timingOf(r.detail ? safeJsonObject(r.detail, 'trial', r.id, 'detail') : null);
   return out;
 }
 
 /** Saves a finished multi-attempt test (e.g. all sprints of a repeated-sprint set) in one transaction. */
 export async function saveSession(db: SQLiteDatabase, sessionId: string, athleteId: number, metricCode: string, values: number[]): Promise<void> {
-  await db.withTransactionAsync(async () => {
-    await ensureSession(db, sessionId, athleteId, metricCode);
+  await withWriteTx(db, async () => {
+    await ensureSessionInTx(db, sessionId, athleteId, metricCode);
     for (const value of values) {
-      await addTrial(db, { session_id: sessionId, value, flight_ms: null, fps: null, takeoff_frame: null, landing_frame: null, video_uri: null });
+      await addTrialInTx(db, { session_id: sessionId, value, flight_ms: null, fps: null, takeoff_frame: null, landing_frame: null, video_uri: null });
     }
   });
 }

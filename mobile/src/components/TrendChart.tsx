@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 import Svg, { Circle, Line, Polyline } from 'react-native-svg';
 
@@ -28,58 +28,92 @@ export function TrendChart({
 }) {
   const [width, setWidth] = useState(0);
   const [picked, setPicked] = useState<number | null>(null);
-  const onLayout = (e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width);
+  const onLayout = useCallback((e: LayoutChangeEvent) => {
+    const next = e.nativeEvent.layout.width;
+    setWidth((cur) => (cur === next ? cur : next));
+  }, []);
   const active = picked != null && picked < points.length ? picked : null;
+  const targetValue = target?.value;
 
-  const values = [...points.map((p) => p.value), ...(target ? [target.value] : [])];
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min || 1;
-  const top = showLabels ? PAD_TOP : 8;
-  const bottom = showLabels ? PAD_BOTTOM : 8;
-  const innerH = height - top - bottom;
-  const coords = points.map((p, i) => ({
-    x: points.length === 1 ? width / 2 : PAD_X + (i * (width - 2 * PAD_X)) / (points.length - 1),
-    y: top + (1 - (p.value - min) / span) * innerH,
-  }));
-  const targetY = target ? top + (1 - (target.value - min) / span) * innerH : 0;
-  // Too many labels collide; show at most ~8 evenly spaced.
-  const every = Math.max(1, Math.ceil(points.length / 8));
+  const chart = useMemo(() => {
+    if (width <= 0 || points.length === 0) return null;
+    let min = points[0].value;
+    let max = points[0].value;
+    for (let i = 1; i < points.length; i++) {
+      const v = points[i].value;
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    if (targetValue != null) {
+      if (targetValue < min) min = targetValue;
+      if (targetValue > max) max = targetValue;
+    }
+    const span = max - min || 1;
+    const top = showLabels ? PAD_TOP : 8;
+    const bottom = showLabels ? PAD_BOTTOM : 8;
+    const innerH = height - top - bottom;
+    const n = points.length;
+    const innerW = width - 2 * PAD_X;
+    const coords = new Array<{ x: number; y: number }>(n);
+    const polyParts = new Array<string>(n);
+    for (let i = 0; i < n; i++) {
+      const x = n === 1 ? width / 2 : PAD_X + (i * innerW) / (n - 1);
+      const y = top + (1 - (points[i].value - min) / span) * innerH;
+      coords[i] = { x, y };
+      polyParts[i] = `${x},${y}`;
+    }
+    const targetY = targetValue != null ? top + (1 - (targetValue - min) / span) * innerH : 0;
+    // Too many labels collide; show at most ~8 evenly spaced.
+    const every = Math.max(1, Math.ceil(n / 8));
+    return { top, innerH, coords, polylinePoints: polyParts.join(' '), targetY, every };
+  }, [points, targetValue, width, height, showLabels]);
+
   const pickedPoint = active != null ? points[active] : null;
   const readout = pickedPoint ? [pickedPoint.label, pickedPoint.display].filter(Boolean).join(' · ') : null;
 
   return (
     <View style={[styles.box, { height }]} onLayout={onLayout} accessibilityRole="image" accessibilityLabel={tr('趋势图，共 {length} 次', { length: points.length })}>
-      {width > 0 && points.length > 0 && (
+      {chart && (
         <>
           <Svg width={width} height={height} style={StyleSheet.absoluteFill}>
             {showLabels && (
               <>
-                <Line x1={0} x2={width} y1={top} y2={top} stroke={colors.border} strokeDasharray="4 4" />
-                <Line x1={0} x2={width} y1={top + innerH} y2={top + innerH} stroke={colors.border} strokeDasharray="4 4" />
+                <Line x1={0} x2={width} y1={chart.top} y2={chart.top} stroke={colors.border} strokeDasharray="4 4" />
+                <Line x1={0} x2={width} y1={chart.top + chart.innerH} y2={chart.top + chart.innerH} stroke={colors.border} strokeDasharray="4 4" />
               </>
             )}
-            {target && <Line x1={0} x2={width} y1={targetY} y2={targetY} stroke={colors.textSoft} strokeDasharray="6 5" strokeWidth={1.5} />}
-            {coords.length > 1 && (
-              <Polyline points={coords.map((c) => `${c.x},${c.y}`).join(' ')} fill="none" stroke={color} strokeWidth={2.5} strokeLinejoin="round" strokeLinecap="round" />
+            {target && <Line x1={0} x2={width} y1={chart.targetY} y2={chart.targetY} stroke={colors.textSoft} strokeDasharray="6 5" strokeWidth={1.5} />}
+            {chart.coords.length > 1 && (
+              <Polyline points={chart.polylinePoints} fill="none" stroke={color} strokeWidth={2.5} strokeLinejoin="round" strokeLinecap="round" />
             )}
-            {active != null && <Circle cx={coords[active].x} cy={coords[active].y} r={9} fill={color} fillOpacity={0.18} />}
-            {coords.map((c, i) => (
-              <Circle
-                key={i}
-                cx={c.x}
-                cy={c.y}
-                r={i === active ? 5.5 : showLabels ? 4 : i === coords.length - 1 ? 4.5 : 0}
-                fill={i === active ? color : showLabels ? colors.bg : color}
-                stroke={color}
-                strokeWidth={2}
-              />
-            ))}
+            {active != null && <Circle cx={chart.coords[active].x} cy={chart.coords[active].y} r={9} fill={color} fillOpacity={0.18} />}
+            {showLabels
+              ? chart.coords.map((c, i) => (
+                  <Circle
+                    key={i}
+                    cx={c.x}
+                    cy={c.y}
+                    r={i === active ? 5.5 : 4}
+                    fill={i === active ? color : colors.bg}
+                    stroke={color}
+                    strokeWidth={2}
+                  />
+                ))
+              : chart.coords.length > 0 && (
+                  <Circle
+                    cx={chart.coords[chart.coords.length - 1].x}
+                    cy={chart.coords[chart.coords.length - 1].y}
+                    r={active === chart.coords.length - 1 ? 5.5 : 4.5}
+                    fill={color}
+                    stroke={color}
+                    strokeWidth={2}
+                  />
+                )}
           </Svg>
-          <ChartMask color={colors.surface} active={width > 0 && points.length > 0} />
+          <ChartMask color={colors.surface} active />
           {showLabels &&
-            coords.map((c, i) =>
-              i % every === 0 || i === coords.length - 1 ? (
+            chart.coords.map((c, i) =>
+              i % chart.every === 0 || i === chart.coords.length - 1 ? (
                 <View key={i} pointerEvents="none">
                   <Text style={[styles.value, { left: c.x - 24, top: c.y - 24 }]}>{points[i].display}</Text>
                   <Text style={[styles.date, { left: c.x - 24, top: height - 26 }]}>{points[i].label}</Text>
@@ -87,7 +121,7 @@ export function TrendChart({
               ) : null,
             )}
           {showLabels &&
-            coords.map((c, i) => {
+            chart.coords.map((c, i) => {
               const pt = points[i];
               const label = [pt.label, pt.display].filter(Boolean).join(' · ');
               return (
@@ -109,7 +143,7 @@ export function TrendChart({
               <Text style={[styles.readoutText, { color }]}>{readout}</Text>
             </Swap>
           )}
-          {target && <Text style={[styles.target, { top: targetY - 18 }]}>{target.label}</Text>}
+          {target && <Text style={[styles.target, { top: chart.targetY - 18 }]}>{target.label}</Text>}
         </>
       )}
     </View>

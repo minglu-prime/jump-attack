@@ -4,6 +4,9 @@ import { roundTo } from '@/domain/interval';
 import { APPROACH_TOUCH } from '@/domain/metrics';
 import { TOUCH_BEST_OF, touchError, touchOffset, videoReadError, WALL_READ_ERROR_CM, type Calibration } from '@/domain/touch';
 
+import { safeJsonObject } from './json';
+import { withWriteTx } from './lock';
+
 type TouchDetail = { source?: string; jump_cm?: number; standing_reach_cm?: number; touched_cm?: number; offset_cm?: number };
 type TouchTrial = { id: number; session_id: string; value: number; detail: TouchDetail };
 
@@ -16,7 +19,7 @@ async function listTouchTrials(db: SQLiteDatabase, athleteId: number): Promise<T
     athleteId,
     APPROACH_TOUCH.code,
   );
-  return rows.map((r) => ({ ...r, detail: r.detail ? JSON.parse(r.detail) : {} }));
+  return rows.map((r) => ({ ...r, detail: safeJsonObject<TouchDetail>(r.detail, 'trial', r.id, 'detail') }));
 }
 
 const calibrations = (trials: TouchTrial[]): Calibration[] =>
@@ -34,17 +37,17 @@ export async function touchOffsetFor(db: SQLiteDatabase, athleteId: number): Pro
  * touches move onto the same scale when a new calibration comes in. Returns the offset.
  */
 export async function recalibrateTouches(db: SQLiteDatabase, athleteId: number): Promise<number | null> {
-  const trials = await listTouchTrials(db, athleteId);
-  const offset = touchOffset(calibrations(trials));
-  await db.withTransactionAsync(async () => {
+  return withWriteTx(db, async () => {
+    const trials = await listTouchTrials(db, athleteId);
+    const offset = touchOffset(calibrations(trials));
     for (const { id, detail: d } of trials) {
       if (d.touched_cm != null || d.jump_cm == null || d.standing_reach_cm == null) continue;
       const { offset_cm: _old, ...rest } = d;
       const detail = offset != null ? { ...rest, offset_cm: offset } : rest;
       await db.runAsync('UPDATE trial SET value = ?, detail = ? WHERE id = ?', roundTo(d.standing_reach_cm + d.jump_cm + (offset ?? 0), 1), JSON.stringify(detail), id);
     }
+    return offset;
   });
-  return offset;
 }
 
 /**

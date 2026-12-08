@@ -3,6 +3,8 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { toISODate, type ISODate } from '@/domain/dates';
 import { BODY_MASS } from '@/domain/metrics';
 
+import { withWriteTx } from './lock';
+
 /** A weigh-in is one test session a day, like the recovery values (db/recovery.ts), so it has history and a trend. */
 const daySessionId = (athleteId: number, date: ISODate) => `day-${athleteId}-${BODY_MASS.code}-${date}`;
 
@@ -24,7 +26,7 @@ export async function listBodyMass(db: SQLiteDatabase, athleteId: number): Promi
 /** Records the day's weigh-in, replacing an earlier one that day. */
 export async function recordBodyMass(db: SQLiteDatabase, athleteId: number, kg: number, date: ISODate): Promise<void> {
   const id = daySessionId(athleteId, date);
-  await db.withTransactionAsync(async () => {
+  await withWriteTx(db, async () => {
     await db.runAsync('DELETE FROM test_session WHERE id = ?', id);
     await db.runAsync('INSERT INTO test_session (id, athlete_id, metric_code, started_at) VALUES (?, ?, ?, ?)', id, athleteId, BODY_MASS.code, middayIso(date));
     await db.runAsync('INSERT INTO trial (session_id, value, detail) VALUES (?, ?, ?)', id, kg, JSON.stringify({ source: 'manual' }));

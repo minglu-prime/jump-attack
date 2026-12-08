@@ -56,6 +56,32 @@ describe('forecastLine', () => {
     expect(f.kind).toBe('date');
     if (f.kind === 'date') expect(f.earliest >= addDays(start, 21)).toBe(true);
   });
+
+  it('treats a nearly flat positive slope as flat instead of throwing Date RangeError', () => {
+    // Slope ~ 1e-10 cm/day would cross in > 10^10 days, far past JS Date bounds.
+    const f = forecastLine(tests([314, 314, 314, 314 + 1e-8]), 320, addDays(start, 21));
+    expect(f).toEqual({ kind: 'flat', cmPerWeek: 0 });
+  });
+
+  it('leaves latest as null when the lower confidence bound would cross beyond 10 years', () => {
+    // Construct a series where slope crosses soon, but slope - margin is tiny positive (crossing > 3650 days).
+    // x = [0, 7, 14, 21], mx = 10.5, Sxx = 245, t(2) = 4.303.
+    // Choose slope = 0.2 cm/day, residual pattern [+e, -e, -e, +e] has zero correlation with x and SSE = 4*e^2.
+    // margin = 4.303 * sqrt(4*e^2 / 2 / 245) = 4.303 * e * sqrt(2/245).
+    // Set margin = slope - 1e-9 => e = (0.2 - 1e-9) / (4.303 * Math.sqrt(2 / 245)).
+    const slope = 0.2;
+    const e = (slope - 1e-9) / (4.303 * Math.sqrt(2 / 245));
+    const xs = [0, 7, 14, 21];
+    const signs = [1, -1, -1, 1];
+    const ys = xs.map((x, i) => 310 + slope * x + signs[i] * e);
+    const f = forecastLine(
+      xs.map((x, i) => ({ date: addDays(start, x), value: ys[i] })),
+      320,
+      addDays(start, 21),
+    );
+    expect(f.kind).toBe('date');
+    if (f.kind === 'date') expect(f.latest).toBeNull();
+  });
 });
 
 describe('goalDay', () => {

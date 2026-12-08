@@ -173,4 +173,94 @@ describe('syncWithCloud', () => {
     expect(['nothing', 'uploaded']).toContain(next);
     expect(await syncWithCloud(b.db, cloud, b.mem, 'u1', 'iPhone')).toEqual({ kind: 'nothing' });
   });
+
+  it('skips full exportBackup and backupHash when dirty_rev matches synced_rev and cloud hash is unchanged', async () => {
+    const { cloud } = fakeCloud();
+    const a = await device();
+    await recordCmj(a.db, 's1', 45.2);
+    expect(await syncWithCloud(a.db, cloud, a.mem, 'u1', 'iPhone')).toEqual({ kind: 'uploaded' });
+
+    const getAll = jest.spyOn(a.db, 'getAllAsync');
+    expect(await syncWithCloud(a.db, cloud, a.mem, 'u1', 'iPhone')).toEqual({ kind: 'nothing' });
+    // Fast-skip must not scan backup tables (sqlite_master / SELECT * FROM trial / athlete).
+    expect(getAll).not.toHaveBeenCalled();
+    getAll.mockRestore();
+
+    // Once a new local write happens, dirty_rev advances and sync uploads the change.
+    await recordCmj(a.db, 's2', 46.5);
+    expect(await syncWithCloud(a.db, cloud, a.mem, 'u1', 'iPhone')).toEqual({ kind: 'uploaded' });
+  });
+
+  it('refuses to overwrite local writes recorded while a cloud download is in flight', async () => {
+    const { cloud } = fakeCloud();
+    const a = await device();
+    await recordCmj(a.db, 's1', 45.2);
+    await syncWithCloud(a.db, cloud, a.mem, 'u1', 'iPhone');
+
+    const b = await device();
+    await syncWithCloud(b.db, cloud, b.mem, 'u1', 'iPhone');
+
+    // Device A uploads a newer jump.
+    await recordCmj(a.db, 's2', 46.0);
+    await syncWithCloud(a.db, cloud, a.mem, 'u1', 'iPhone');
+
+    // While device B is downloading A's backup, the user records a new jump on device B.
+    const slowCloud: CloudBackups = {
+      ...cloud,
+      async download() {
+        const res = await cloud.download();
+        await recordCmj(b.db, 'local-during-download', 49.5);
+        return res;
+      },
+    };
+
+    const outcome = await syncWithCloud(b.db, slowCloud, b.mem, 'u1', 'iPhone');
+    expect(outcome.kind).toBe('conflict');
+    // The jump written during download MUST NOT be wiped out.
+    const sessions = (await b.db.getAllAsync<{ id: string }>('SELECT id FROM test_session ORDER BY id')).map((s) => s.id);
+    expect(sessions).toContain('local-during-download');
+  });
+
+  it('classifies auth, permission, quota, sqlite busy and timeout errors instead of misreporting offline', async () => {
+    const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const cases: [Error & { status?: number; code?: string }, RegExp][] = [
+        [Object.assign(new Error('JWT expired'), { status: 401 }), /登录|过期/],
+        [Object.assign(new Error('permission denied for table backups'), { status: 403, code: '42501' }), /权限/],
+        [Object.assign(new Error('Payload Too Large'), { status: 413 }), /空间|过大/],
+        [Object.assign(new Error('SQLITE_BUSY: database is locked'), { code: 'SQLITE_BUSY' }), /数据库/],
+      ];
+      for (const [error, pattern] of cases) {
+        const a = await device();
+        await recordCmj(a.db, 's1', 45.2);
+        const failingCloud: CloudBackups = {
+          latest: async () => {
+            throw error;
+          },
+          download: async () => null,
+          upload: async () => {},
+        };
+        const out = await syncWithCloud(a.db, failingCloud, a.mem, 'u1', 'iPhone');
+        expect(out.kind).toBe('failed');
+        if (out.kind === 'failed') expect(out.problem).toMatch(pattern);
+      }
+
+      // Timeout handling
+      const a = await device();
+      await recordCmj(a.db, 's1', 45.2);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const hangingCloud: CloudBackups = {
+        latest: () => new Promise((resolve) => { timer = setTimeout(() => resolve(null), 5000); }),
+        download: async () => null,
+        upload: async () => {},
+      };
+      const timedOut = await syncWithCloud(a.db, hangingCloud, a.mem, 'u1', 'iPhone', undefined, { timeoutMs: 25 });
+      if (timer) clearTimeout(timer);
+      expect(timedOut.kind).toBe('failed');
+      if (timedOut.kind === 'failed') expect(timedOut.problem).toMatch(/超时/);
+      expect(errSpy).toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });

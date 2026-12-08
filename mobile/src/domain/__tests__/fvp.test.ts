@@ -99,6 +99,9 @@ describe('force-velocity profile', () => {
   it('needs two loads and force falling as velocity rises', () => {
     expect(fvProfile(MASS, HPO, [jumps[0], { ...jumps[0], heightCm: 30 }])).toBeNull();
     expect(fvProfile(MASS, HPO, [{ loadKg: 0, heightCm: 20 }, { loadKg: 40, heightCm: 30 }])).toBeNull();
+    expect(fvProfile(Number.NaN, HPO, jumps)).toBeNull();
+    expect(fvProfile(MASS, Number.NaN, jumps)).toBeNull();
+    expect(fvProfile(Number.POSITIVE_INFINITY, HPO, jumps)).toBeNull();
   });
 });
 

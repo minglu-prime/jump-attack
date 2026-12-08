@@ -356,8 +356,38 @@ export function replayHtml(c: ReplayConfig): string {
     return !stopAsked;
   }
 
+  var acks = {};
+  var CHUNK_BYTES = 512 * 1024;
+
+  function flushAcks(ok) {
+    var keys = Object.keys(acks);
+    for (var i = 0; i < keys.length; i++) {
+      var fn = acks[keys[i]];
+      delete acks[keys[i]];
+      fn(ok);
+    }
+  }
+
+  function ack(part, ok) {
+    var fn = acks[part];
+    if (fn) {
+      delete acks[part];
+      fn(ok !== false);
+    }
+  }
+
+  function blobToBase64(piece) {
+    return piece.arrayBuffer().then(function (buf) {
+      var u8 = new Uint8Array(buf);
+      if (typeof u8.toBase64 === 'function') return u8.toBase64();
+      var s = '';
+      for (var i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+      return btoa(s);
+    });
+  }
+
   async function play() {
-    if (busy) { stopAsked = true; while (busy) await wait(20); }
+    if (busy) { stopAsked = true; flushAcks(false); while (busy) await wait(20); }
     stopAsked = false; busy = true;
     try { await run(false); } finally { busy = false; }
   }
@@ -370,7 +400,7 @@ export function replayHtml(c: ReplayConfig): string {
 
   async function exportVideo() {
     if (typeof MediaRecorder === 'undefined' || !out.captureStream) return post({ type: 'unsupported' });
-    if (busy) { stopAsked = true; while (busy) await wait(20); }
+    if (busy) { stopAsked = true; flushAcks(false); while (busy) await wait(20); }
     stopAsked = false; busy = true;
     try {
       var type = pickType();
@@ -387,22 +417,31 @@ export function replayHtml(c: ReplayConfig): string {
       // Stopped part-way (a replay or another export asked): what was recorded is not the video, so none of it goes out.
       if (!finished) return post({ type: 'cancelled' });
       var blob = new Blob(parts, { type: rec.mimeType || type || 'video/mp4' });
-      var url = await new Promise(function (r) { var fr = new FileReader(); fr.onload = function () { r(fr.result); }; fr.readAsDataURL(blob); });
-      var b64 = String(url).slice(String(url).indexOf(',') + 1), size = 512 * 1024, n = Math.ceil(b64.length / size);
-      for (var i = 0; i < n; i++) post({ type: 'file', mime: blob.type, part: i, parts: n, data: b64.slice(i * size, (i + 1) * size) });
+      parts.length = 0;
+      var totalBytes = blob.size;
+      var n = Math.max(1, Math.ceil(totalBytes / CHUNK_BYTES));
+      for (var i = 0; i < n; i++) {
+        if (stopAsked) return post({ type: 'cancelled' });
+        var piece = blob.slice(i * CHUNK_BYTES, Math.min(totalBytes, (i + 1) * CHUNK_BYTES));
+        var data = await blobToBase64(piece);
+        var acked = new Promise(function (resolve) { acks[i] = resolve; });
+        post({ type: 'file', mime: blob.type, part: i, parts: n, data: data, totalBytes: totalBytes });
+        var ok = await acked;
+        if (!ok || stopAsked) return;
+      }
     } catch (e) {
       post({ type: 'error', message: String(e && e.message || e) });
-    } finally { busy = false; }
+    } finally { flushAcks(false); busy = false; }
   }
 
   async function show(f) {
-    if (busy) { stopAsked = true; while (busy) await wait(20); }
+    if (busy) { stopAsked = true; flushAcks(false); while (busy) await wait(20); }
     f = Math.max(C.from, Math.min(C.to, Math.round(f)));
     await seekTo((f + 0.5) / C.fileFps);
     draw(f);
   }
 
-  window.replay = { play: play, show: show, exportVideo: exportVideo };
+  window.replay = { play: play, show: show, exportVideo: exportVideo, ack: ack };
 
   video.addEventListener('error', function () { post({ type: 'error', message: '视频打不开：' + (video.error && video.error.message || '格式不支持') }); });
   video.addEventListener('loadedmetadata', function () {

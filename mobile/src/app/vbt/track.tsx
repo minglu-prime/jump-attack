@@ -50,6 +50,8 @@ const COLOR = getCategory('vbt').color;
 type Web = WebView<Record<never, never>>;
 /** Slow-motion capture rates offered when the file itself is a normal-speed export. */
 const SLOW_MO = [120, 240];
+/** Circuit breaker: stop reloading after this many crashes to avoid infinite reload loops. */
+const MAX_RELOADS = 2;
 
 type Tracked = { samples: TrackSample[]; diameter: number; lost: boolean; analysis: BarAnalysis };
 type Message =
@@ -107,7 +109,11 @@ export default function TrackSet() {
   const [included, setIncluded] = useState<boolean[]>([]);
   const [saving, setSaving] = useState(false);
   const [exportingOnSave, setExportingOnSave] = useState(false);
+  const [webError, setWebError] = useState<string | null>(null);
+  const [savedWaitingExport, setSavedWaitingExport] = useState(false);
   const savedOnExport = useRef(false);
+  const savingRef = useRef(false);
+  const reloadCountRef = useRef(0);
 
   // Load saved athlete preferences (last plate size & auto-export toggle).
   useEffect(() => {
@@ -176,6 +182,8 @@ export default function TrackSet() {
   /** Finds the reps again (on new tracking, slow-motion rate, or plate diameter) and starts from the default choice of reps. */
   function analyse(t: Omit<Tracked, 'analysis'>, chosenSlowMo: number | null, chosenPlateCm: number) {
     const a = analyseBarPath(t.samples, t.diameter, trackTimeScale(detectedFps, chosenSlowMo), chosenPlateCm);
+    savedOnExport.current = false;
+    setSavedWaitingExport(false);
     setTracked({ ...t, analysis: a });
     setIncluded(a.reps.map(countsByDefault));
   }
@@ -211,6 +219,10 @@ export default function TrackSet() {
       preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Current,
     });
     if (res.canceled || !res.assets[0]) return;
+    reloadCountRef.current = 0;
+    savedOnExport.current = false;
+    setSavedWaitingExport(false);
+    setWebError(null);
     setStage(null);
     setManualMode(false);
     setAutoFailed(false);
@@ -285,6 +297,10 @@ export default function TrackSet() {
   }
 
   function switchToManual() {
+    reloadCountRef.current = 0;
+    savedOnExport.current = false;
+    setSavedWaitingExport(false);
+    setWebError(null);
     setTracked(null);
     setProgress(null);
     setDetecting(false);
@@ -295,77 +311,99 @@ export default function TrackSet() {
     setStage(null);
   }
 
-  /** The page died (iOS reclaims a WebView's memory) or failed to load: start it over. */
+  /** The page died (iOS/Android reclaims a WebView's memory) or failed to load: reload up to MAX_RELOADS times, then degrade cleanly. */
   function restartPage() {
     setDetecting(false);
     setProgress(null);
+    setReady(false);
+    if (reloadCountRef.current >= MAX_RELOADS) {
+      // i18n-ignore
+      setWebError(tr('页面反复中断，请换一个视频或稍后重试。'));
+      return;
+    }
+    reloadCountRef.current += 1;
+    setWebError(null);
+    web.current?.reload();
+  }
+
+  function retryPage() {
+    reloadCountRef.current = 0;
+    setWebError(null);
     setReady(false);
     web.current?.reload();
   }
 
   async function save() {
+    if (savingRef.current) return;
     if (!current || !set || !tracked) return;
+    savingRef.current = true;
     setSaving(true);
-    savedOnExport.current = false;
     try {
-      const videoUri = uri
-        ? await persistVideo(uri, session).catch((e) => {
-            console.warn('persistVideo failed:', e);
-            return undefined;
-          })
-        : undefined;
-      const bestV = roundTo(set.summary.best, 2);
-      const loadKg = Number(load) || 0;
-      const fpsUsed = detectedFps && detectedFps > 0 ? detectedFps : 30;
-      const track = packTrack({
-        samples: tracked.samples,
-        diameter: tracked.diameter,
-        plateCm,
-        timeScale,
-        fps: fpsUsed,
-        included,
-      });
-      const trialId = await addVbtSet(db, current.id, session, lift, {
-        load: loadKg,
-        v: bestV,
-        reps: set.kept.length,
-        source: 'video',
-        romCm: roundTo(set.best.romCm, 1),
-        repV: set.kept.map((r) => roundTo(r.mv, 3)),
-        repMpv: set.kept.map((r) => roundTo(r.mpv, 3)),
-        peakV: roundTo(set.peakV, 2),
-        videoUri,
-        plateCm,
-        track,
-      });
-      if (params.workoutId && params.exerciseCode && params.setNo) {
-        const wId = Number(params.workoutId);
-        const sNo = Number(params.setNo);
-        const rpe = params.targetRpe ? Number(params.targetRpe) : null;
-        if (Number.isFinite(wId) && Number.isFinite(sNo)) {
-          await logSet(db, wId, {
-            exercise_code: params.exerciseCode,
-            set_no: sNo,
-            reps: set.kept.length || Number(params.targetReps) || 1,
-            load_kg: loadKg,
-            rpe: rpe != null && Number.isFinite(rpe) ? rpe : null,
-            mean_velocity: bestV,
-            trial_id: trialId,
-          });
+      // Only persist the video and insert into SQLite once; if a subsequent auto-export fails, retrying only re-runs export.
+      if (!savedOnExport.current) {
+        const videoUri = uri
+          ? await persistVideo(uri, session, 'vbt-videos').catch((e) => {
+              console.warn('persistVideo failed:', e);
+              return undefined;
+            })
+          : undefined;
+        const bestV = roundTo(set.summary.best, 2);
+        const loadKg = Number(load) || 0;
+        const fpsUsed = detectedFps && detectedFps > 0 ? detectedFps : 30;
+        const track = packTrack({
+          samples: tracked.samples,
+          diameter: tracked.diameter,
+          plateCm,
+          timeScale,
+          fps: fpsUsed,
+          included,
+        });
+        const trialId = await addVbtSet(db, current.id, session, lift, {
+          load: loadKg,
+          v: bestV,
+          reps: set.kept.length,
+          source: 'video',
+          romCm: roundTo(set.best.romCm, 1),
+          repV: set.kept.map((r) => roundTo(r.mv, 3)),
+          repMpv: set.kept.map((r) => roundTo(r.mpv, 3)),
+          peakV: roundTo(set.peakV, 2),
+          videoUri,
+          plateCm,
+          track,
+        });
+        if (params.workoutId && params.exerciseCode && params.setNo) {
+          const wId = Number(params.workoutId);
+          const sNo = Number(params.setNo);
+          const rpe = params.targetRpe ? Number(params.targetRpe) : null;
+          if (Number.isFinite(wId) && Number.isFinite(sNo)) {
+            await logSet(db, wId, {
+              exercise_code: params.exerciseCode,
+              set_no: sNo,
+              reps: set.kept.length || Number(params.targetReps) || 1,
+              load_kg: loadKg,
+              rpe: rpe != null && Number.isFinite(rpe) ? rpe : null,
+              mean_velocity: bestV,
+              trial_id: trialId,
+            });
+          }
         }
+        savedOnExport.current = true;
       }
-      savedOnExport.current = true;
       if (autoExport && replayRef.current) {
         setExportingOnSave(true);
         const exported = await replayRef.current.exportVideo('gallery');
         setExportingOnSave(false);
         if (!exported.ok) {
+          setSavedWaitingExport(true);
           Alert.alert(tr('组数据已保存，视频未导出'), exported.problem);
+          return;
         }
       }
       router.back();
     } catch (e) {
       Alert.alert(tr('保存失败'), String(e));
+    } finally {
+      savingRef.current = false;
       setSaving(false);
       setExportingOnSave(false);
     }
@@ -434,7 +472,12 @@ export default function TrackSet() {
           />
         ) : (
           <View style={[styles.web, { height: Math.min(460, Math.round(screenH * 0.55)) }]}>
-            {stage ? (
+            {webError ? (
+              <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16, gap: 10 }}>
+                <Text style={[styles.warn, { textAlign: 'center' }]}>{webError}</Text>
+                <Button label={tr('重试')} variant="secondary" onPress={retryPage} />
+              </View>
+            ) : stage ? (
               <WebView<Record<never, never>>
                 ref={web}
                 source={{ uri: stage.page }}
@@ -449,6 +492,7 @@ export default function TrackSet() {
                 bounces={false}
                 onMessage={onMessage}
                 onContentProcessDidTerminate={restartPage}
+                onRenderProcessGone={restartPage}
                 onError={restartPage}
                 style={{ backgroundColor: colors.bg }}
               />
@@ -563,11 +607,17 @@ export default function TrackSet() {
               <Text style={[text.caption, { flex: 1 }]}>{tr('保存时自动导出视频到相册')}</Text>
             </Pressable>
             <Button
-              label={exportingOnSave ? tr('已保存数据，正在导出视频…') : tr('保存这一组 · {best} m/s', { best: decimal(summary.best, 2) })}
+              label={
+                exportingOnSave
+                  ? tr('已保存数据，正在导出视频…')
+                  : savedWaitingExport
+                    ? tr('导出视频')
+                    : tr('保存这一组 · {best} m/s', { best: decimal(summary.best, 2) })
+              }
               onPress={save}
               busy={saving}
             />
-            {exportingOnSave ? (
+            {exportingOnSave || savedWaitingExport ? (
               <Button label={tr('跳过导出直接返回')} variant="ghost" onPress={skipExportAndReturn} />
             ) : (
               <Button label={tr('手动微调圆圈重测')} variant="secondary" onPress={switchToManual} />

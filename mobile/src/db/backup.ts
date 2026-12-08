@@ -3,11 +3,15 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { BACKUP_FORMAT, fitsColumn, type Backup, type BackupRow } from '@/domain/backup';
 import { tr } from '@/i18n';
 
+import { bumpDirtyRevUnlocked, markRestoredSyncedUnlocked, withWriteLock } from './lock';
+
 type Fk = { table: string; from: string; to: string };
 type TableMeta = { name: string; pk: string | null; links: Fk[] };
 
 async function tableNames(db: SQLiteDatabase): Promise<string[]> {
-  const rows = await db.getAllAsync<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
+  const rows = await db.getAllAsync<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_local_%' ORDER BY name",
+  );
   return rows.map((r) => r.name);
 }
 
@@ -92,11 +96,14 @@ export async function exportBackup(db: SQLiteDatabase): Promise<Backup> {
 }
 
 /**
- * Replaces everything on this device with the backup, all or nothing. Expects a backup checked by
- * parseBackup. Table and column names come from this database's schema, never from the backup.
- * Foreign keys are checked at commit, so tables can be filled in any order.
+ * Inner restore that expects the caller to already hold `withWriteLock(db, ...)`. Used by `syncWithCloud` so the
+ * `dirty_rev` re-check and full restore run atomically under the same lock.
  */
-export async function restoreBackup(db: SQLiteDatabase, backup: Backup): Promise<{ ok: true } | { ok: false; problem: string }> {
+export async function restoreBackupUnlocked(
+  db: SQLiteDatabase,
+  backup: Backup,
+  opts: { syncedHash?: string } = {},
+): Promise<{ ok: true } | { ok: false; problem: string }> {
   try {
     await db.withTransactionAsync(async () => {
       await db.execAsync('PRAGMA defer_foreign_keys = ON');
@@ -112,9 +119,21 @@ export async function restoreBackup(db: SQLiteDatabase, backup: Backup): Promise
           await db.runAsync(`INSERT INTO "${name}" (${cols.map((c) => `"${c}"`).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, cols.map((c) => row[c]));
         }
       }
+      if (opts.syncedHash != null) await markRestoredSyncedUnlocked(db, opts.syncedHash);
+      else await bumpDirtyRevUnlocked(db);
     });
-  } catch {
+  } catch (err) {
+    console.error('[db] restoreBackup failed:', err);
     return { ok: false, problem: tr('备份里的数据有问题，没有恢复，手机上原来的数据保持不变。') };
   }
   return { ok: true };
+}
+
+/**
+ * Replaces everything on this device with the backup, all or nothing. Expects a backup checked by
+ * parseBackup. Table and column names come from this database's schema, never from the backup.
+ * Foreign keys are checked at commit, so tables can be filled in any order.
+ */
+export function restoreBackup(db: SQLiteDatabase, backup: Backup): Promise<{ ok: true } | { ok: false; problem: string }> {
+  return withWriteLock(db, () => restoreBackupUnlocked(db, backup));
 }

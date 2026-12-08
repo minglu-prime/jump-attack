@@ -57,4 +57,25 @@ describe('VBT replay config and HTML', () => {
     });
     expect(html).not.toContain('</script><script>alert(1)');
   });
+
+  it('streams exports via 512KB Blob.slice + ack backpressure and supports incremental updateConfig', () => {
+    const samples = squatSamples();
+    const analysis = analyseBarPath(samples, 200, 1, 45);
+    const overlay = buildBarOverlay(samples, 200, analysis, [true], 1, 45);
+    const html = vbtReplayHtml({
+      video: 'clip.mp4',
+      fileFps: 60,
+      outFps: 30,
+      brand: 'JUMP ATTACK',
+      title: '深蹲',
+      subtitle: '120 kg',
+      date: '2026-12-01',
+      overlay,
+      colors: { accent: '#D9541E', rim: '#2340C8', good: '#16A34A', warn: '#EA580C', bg: '#F1ECE2' },
+    });
+    expect(html).not.toContain('readAsDataURL');
+    expect(html).toContain('blob.slice(');
+    expect(html).toContain('ack:');
+    expect(html).toContain('updateConfig:');
+  });
 });

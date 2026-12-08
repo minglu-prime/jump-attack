@@ -160,14 +160,26 @@ function fill(ys: (number | null)[], max: number): number[] | null {
   return out as number[];
 }
 
+/** Upper bound on reconstructed frame span to prevent OOM on corrupt/extreme timestamps. */
+const MAX_PHASE_FRAMES = 60_000;
+
 export function jumpPhases(input: { samples: ComSample[]; takeoffS: number; landingS: number; fps: number }): { ok: true; result: JumpPhases } | { ok: false; problem: JumpPhasesProblem } {
   const { takeoffS, landingS, fps } = input;
+  if (!Number.isFinite(fps) || fps <= 0 || !Number.isFinite(takeoffS) || !Number.isFinite(landingS)) return { ok: false, problem: 'flight' };
   if (input.samples.length < 4) return { ok: false, problem: 'gaps' };
   // One sample per frame: a frame the pose model sent nothing for is a gap like one it found nobody in.
-  const at = new Map(input.samples.map((s) => [Math.round(s.t * fps), s.y]));
+  const at = new Map<number, number | null>();
+  for (const s of input.samples) {
+    if (!Number.isFinite(s.t)) return { ok: false, problem: 'gaps' };
+    const f = Math.round(s.t * fps);
+    if (!Number.isFinite(f)) return { ok: false, problem: 'gaps' };
+    at.set(f, s.y != null && Number.isFinite(s.y) ? s.y : null);
+  }
   const firstFrame = Math.round(input.samples[0].t * fps);
   const lastFrame = Math.round(input.samples[input.samples.length - 1].t * fps);
-  const samples: ComSample[] = Array.from({ length: lastFrame - firstFrame + 1 }, (_, i) => ({ t: (firstFrame + i) / fps, y: at.get(firstFrame + i) ?? null }));
+  const span = lastFrame - firstFrame + 1;
+  if (!Number.isFinite(span) || span < 4 || span > MAX_PHASE_FRAMES) return { ok: false, problem: 'gaps' };
+  const samples: ComSample[] = Array.from({ length: span }, (_, i) => ({ t: (firstFrame + i) / fps, y: at.get(firstFrame + i) ?? null }));
   const ys = fill(
     samples.map((s) => s.y),
     Math.round(MAX_GAP_S * fps),
@@ -184,13 +196,14 @@ export function jumpPhases(input: { samples: ComSample[]; takeoffS: number; land
     inFlight.map((i) => ys[i]),
     2,
   );
+  if (!fit) return { ok: false, problem: 'flight' };
   const pxPerM = (2 * fit.c[2]) / G;
-  if (!(pxPerM > 0)) return { ok: false, problem: 'flight' };
+  if (!Number.isFinite(pxPerM) || !(pxPerM > 0)) return { ok: false, problem: 'flight' };
   // White jitter of SD σ gives second differences of SD σ√6.
   const flightYs = inFlight.map((i) => ys[i]);
   const d2 = flightYs.slice(2).map((y, i) => y - 2 * flightYs[i + 1] + flightYs[i]);
   const jitterM = Math.sqrt(d2.reduce((s2, d) => s2 + d * d, 0) / d2.length / 6) / pxPerM;
-  if (jitterM > MAX_JITTER_M) return { ok: false, problem: 'jitter' };
+  if (!Number.isFinite(jitterM) || jitterM > MAX_JITTER_M) return { ok: false, problem: 'jitter' };
 
   // 2. Height above standing, smoothed, and its velocity. The flight goes through the filter too, so the filter has
   // no edge at take-off.
@@ -198,12 +211,14 @@ export function jumpPhases(input: { samples: ComSample[]; takeoffS: number; land
   const quietN = edge + Math.round(QUIET_S * fps);
   const end = ts.findIndex((t) => t > landingS - FLIGHT_TRIM_S);
   const upto = end < 0 ? ts.length : end;
+  if (quietN <= edge || quietN >= upto || ts[quietN] == null || ts[quietN] > takeoffS) return { ok: false, problem: 'no-quiet' };
   const raw = ys.slice(0, upto);
   const smooth = lowPass(raw, fps, CUTOFF_HZ);
   const standPx = smooth.slice(edge, quietN).reduce((a, b) => a + b, 0) / (quietN - edge);
+  if (!Number.isFinite(standPx)) return { ok: false, problem: 'no-quiet' };
   const h = smooth.map((y) => (standPx - y) / pxPerM);
   const v = slope(h, fps);
-  if (ts[quietN] == null || ts[quietN] > takeoffS || v.slice(edge, quietN).some((x) => Math.abs(x) > QUIET_V)) return { ok: false, problem: 'no-quiet' };
+  if (v.slice(edge, quietN).some((x) => !Number.isFinite(x) || Math.abs(x) > QUIET_V)) return { ok: false, problem: 'no-quiet' };
 
   const take = ts.findIndex((t) => t > takeoffS);
   const last = (take < 0 ? ts.length : take) - 1;

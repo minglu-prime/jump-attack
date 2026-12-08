@@ -75,10 +75,17 @@ describe('polyFit', () => {
       ts.map((t) => 2 + 3 * t - 4.905 * t * t),
       2,
     );
-    expect(f.c[0]).toBeCloseTo(2, 9);
-    expect(f.c[1]).toBeCloseTo(3, 9);
-    expect(f.c[2]).toBeCloseTo(-4.905, 8);
-    expect(f.sd).toBeLessThan(1e-9);
+    expect(f).not.toBeNull();
+    expect(f!.c[0]).toBeCloseTo(2, 9);
+    expect(f!.c[1]).toBeCloseTo(3, 9);
+    expect(f!.c[2]).toBeCloseTo(-4.905, 8);
+    expect(f!.sd).toBeLessThan(1e-9);
+  });
+
+  it('returns null instead of throwing on underdetermined or singular inputs', () => {
+    expect(polyFit([0, 1], [1, 2], 1)).toBeNull();
+    expect(polyFit([0, 0, 0, 0, 0], [1, 2, 3, 4, 5], 2)).toBeNull();
+    expect(polyFit([1, 1, 1, 1], [1, 2, 3, 4], 1)).toBeNull();
   });
 });
 
@@ -1277,6 +1284,33 @@ describe('clips it can’t use', () => {
     const scene = poseScene();
     const frames = scene.frames.slice(0, scene.truth.takeoffFrame - 60);
     expect(analyseTechnique({ frames, captureFps: 240, markers: scene.markers })).toEqual({ ok: false, problem: 'no-jump' });
+  });
+
+  it('rejects non-positive fps and non-positive marker distance cleanly', () => {
+    const scene = poseScene({ fps: 60 });
+    expect(analyseTechnique({ frames: scene.frames, captureFps: 0, markers: scene.markers })).toEqual({ ok: false, problem: 'frame-rate' });
+    expect(analyseTechnique({ frames: scene.frames, captureFps: Number.NaN, markers: scene.markers })).toEqual({ ok: false, problem: 'frame-rate' });
+    expect(
+      analyseTechnique({
+        frames: scene.frames,
+        captureFps: 60,
+        markers: { ...scene.markers!, distanceM: 0 },
+      }),
+    ).toEqual({ ok: false, problem: 'markers' });
+    expect(
+      analyseTechnique({
+        frames: scene.frames,
+        captureFps: 60,
+        markers: { ...scene.markers!, distanceM: Number.NaN },
+      }),
+    ).toEqual({ ok: false, problem: 'markers' });
+  });
+
+  it('returns ok: false instead of throwing singular fit when flight frames carry duplicate frame numbers', () => {
+    const scene = poseScene({ fps: 60 });
+    const dupFlight = scene.frames.map((f) => (f.frame > scene.truth.takeoffFrame ? { ...f, frame: scene.truth.takeoffFrame + 1, t: (scene.truth.takeoffFrame + 1) / 60 } : f));
+    const r = analyseTechnique({ frames: dupFlight, captureFps: 60, markers: scene.markers });
+    expect(r.ok).toBe(false);
   });
 });
 

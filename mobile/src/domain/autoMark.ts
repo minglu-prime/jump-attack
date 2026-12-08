@@ -21,6 +21,7 @@
  *
  * Everything here is pure: the screen grabs the frames each pass asks for and hands them in.
  */
+import { arrayMax } from './array';
 import { MAX_CONTACT_S, MIN_CONTACT_S } from './dropJump';
 import { MAX_FLIGHT_S, MIN_FLIGHT_S } from './jump';
 import type { DetectorFlag } from './jumpAnalysis';
@@ -131,10 +132,13 @@ export function analyseCoarse(
   opts: CoarseOptions = {},
 ): { ok: true; plan: FinePlan } | { ok: false; problem: DetectProblem } {
   const n0 = frames.length;
-  if (n0 < 8) return { ok: false, problem: 'no-jump' };
+  if (!Number.isFinite(v.captureFps) || v.captureFps <= 0 || v.width <= 0 || v.height <= 0) return { ok: false, problem: 'no-jump' };
+  if (n0 < 8 || req.frames.length !== n0) return { ok: false, problem: 'no-jump' };
   const { w, h } = req;
+  if (w <= 0 || h <= 0) return { ok: false, problem: 'no-jump' };
   const pixels = w * h;
   const step = n0 > 1 ? req.frames[1] - req.frames[0] : 1;
+  if (!Number.isFinite(step) || step <= 0) return { ok: false, problem: 'no-jump' };
 
   // Where the athlete is: pixels that differ from the clip's median picture in more than one sample, each row's
   // brightness matched first so mains flicker doesn't drown the legs.
@@ -334,6 +338,7 @@ export function planFromPose(v: VideoInfo, flights: PoseFlight[], kind: DetectKi
       const e = fl[role]!;
       const window = { from: max(first, e.at[0] - reach), to: min(last, e.at[1] + reach) };
       const { rect, tall } = stripAt(v, e.spot);
+      if (!Number.isFinite(tall) || tall <= 0 || !Number.isFinite(rect.w) || rect.w <= 0 || !Number.isFinite(rect.h) || rect.h <= 0) continue;
       let scale = min(1, FINE_PERSON_PX / tall);
       if (rect.w * scale > FINE_MAX_W) scale = FINE_MAX_W / rect.w;
       const frames = range(window.from, window.to);
@@ -380,12 +385,24 @@ export function analysePoseFine(
   frames: Grey[][],
   opts: { poseFallback?: boolean; fallbacks?: Map<string, number> } = {},
 ): { ok: true; jumps: DetectedJump[] } | { ok: false; problem: DetectProblem } {
+  if (!Number.isFinite(plan.captureFps) || plan.captureFps <= 0) return { ok: false, problem: 'no-jump' };
   const hold = max(3, round(FINE_HOLD_S * plan.captureFps));
   const timed = new Map<number, { touchdown?: number; takeoff?: number; landing?: number; edge: boolean; poseOnly: boolean }>();
   let unsure = false;
   plan.events.forEach((e, i) => {
     const got = frames[i];
     const n = e.window.to - e.window.from + 1;
+    const j = timed.get(e.jump) ?? { edge: false, poseOnly: false };
+    if (!got || !got.length || n <= 0 || got.length < n) {
+      if (opts.poseFallback) {
+        j[e.role] = opts.fallbacks?.get(`${e.jump}:${e.role}`) ?? e.fallback;
+        j.poseOnly = true;
+      } else {
+        unsure = true;
+      }
+      timed.set(e.jump, j);
+      return;
+    }
     const win = got.slice(0, n);
     const empty = bareFloor(got);
     const seq = clean(contactSeries(win, empty, e.eps, hold, 2, win.map(() => 0)));
@@ -398,7 +415,6 @@ export function analysePoseFine(
       const firstDown = firstUp < 0 ? -1 : seq.indexOf(true, firstUp);
       if (firstDown >= 0) at = e.window.from + firstDown;
     }
-    const j = timed.get(e.jump) ?? { edge: false, poseOnly: false };
     if (at == null) {
       if (opts.poseFallback) {
         j[e.role] = opts.fallbacks?.get(`${e.jump}:${e.role}`) ?? e.fallback;
@@ -435,26 +451,64 @@ export function analysePoseFine(
 }
 
 export function analyseFine(plan: FinePlan, frames: Grey[]): { ok: true; jumps: DetectedJump[] } | { ok: false; problem: DetectProblem } {
+  if (!Number.isFinite(plan.captureFps) || plan.captureFps <= 0) return { ok: false, problem: 'no-jump' };
+  if (frames.length === 0 || frames.length !== plan.request.frames.length) return { ok: false, problem: 'no-jump' };
   const byFrame = new Map<number, Grey>();
   plan.request.frames.forEach((f, i) => byFrame.set(f, frames[i]));
   const jumps: DetectedJump[] = [];
   let unsure = false;
   for (const j of plan.jumps) {
     const wins = [j.touchdown, j.takeoff, j.landing].filter((x): x is Window => x != null);
-    const idx = wins.flatMap((win) => range(win.from, win.to));
-    const segment = wins.flatMap((win, i) => range(win.from, win.to).map(() => i));
-    const empty = bareFloor([...idx, ...j.empty].map((f) => byFrame.get(f)!));
-    const contact = new Map<number, boolean>();
+    const idx: number[] = [];
+    const segment: number[] = [];
+    const winRanges = new Map<Window, [number, number]>();
+    for (let wi = 0; wi < wins.length; wi++) {
+      const win = wins[wi];
+      const start = idx.length;
+      for (let f = win.from; f <= win.to; f++) {
+        idx.push(f);
+        segment.push(wi);
+      }
+      winRanges.set(win, [start, idx.length]);
+    }
+    if (!idx.length) {
+      unsure = true;
+      continue;
+    }
+    const idxImgs: Grey[] = [];
+    let missing = false;
+    for (const f of idx) {
+      const img = byFrame.get(f);
+      if (!img) {
+        missing = true;
+        break;
+      }
+      idxImgs.push(img);
+    }
+    if (missing) {
+      unsure = true;
+      continue;
+    }
+    const bareImgs: Grey[] = [...idxImgs];
+    for (const f of j.empty) {
+      const img = byFrame.get(f);
+      if (img) bareImgs.push(img);
+    }
+    const empty = bareFloor(bareImgs);
     const series = contactSeries(
-      idx.map((f) => byFrame.get(f)!),
+      idxImgs,
       empty,
       plan.eps,
       max(3, round(FINE_HOLD_S * plan.captureFps)),
       2,
       segment,
     );
-    idx.forEach((f, i) => contact.set(f, series[i]));
-    const seq = (win: Window) => clean(range(win.from, win.to).map((f) => contact.get(f)!));
+    // Slice each window from its own segment in `series` so overlapping windows (e.g. fast drop jumps)
+    // never overwrite one segment's contact state with another segment's edge-clipped median.
+    const seq = (win: Window) => {
+      const [start, end] = winRanges.get(win)!;
+      return clean(series.slice(start, end));
+    };
 
     const off = seq(j.takeoff);
     const lastDown = off.lastIndexOf(true);
@@ -469,7 +523,12 @@ export function analyseFine(plan: FinePlan, frames: Grey[]): { ok: true; jumps: 
     const landing = j.landing.from + firstDown;
     const flightS = (landing - takeoff) / plan.captureFps;
     if (flightS < MIN_FLIGHT_S || flightS > MAX_FLIGHT_S) continue;
-    const flags: DetectorFlag[] = [takeoff - 1, landing].some((f) => atEdge(byFrame.get(f)!, empty, plan.edge)) ? ['edge'] : [];
+    const flags: DetectorFlag[] = [takeoff - 1, landing].some((f) => {
+      const img = byFrame.get(f);
+      return img != null && atEdge(img, empty, plan.edge);
+    })
+      ? ['edge']
+      : [];
     const tagged = flags.length ? { flags } : {};
     if (j.touchdown) {
       const td = seq(j.touchdown);
@@ -527,6 +586,54 @@ export function findFlights(contact: boolean[], samplesPerS: number): { from: nu
   return out;
 }
 
+type FootprintScratch = {
+  pixels: number;
+  halfPixels: number;
+  rowSumPixels: number;
+  absRes: Uint16Array;
+  rowSum: Uint32Array;
+  hist: Uint32Array;
+  sizes: Uint32Array;
+  smooth: Float32Array;
+  seen: Uint8Array;
+  stack: Int32Array;
+};
+
+let fpScratch: FootprintScratch | null = null;
+
+function getFootprintScratch(pixels: number, halfPixels: number, rowSumPixels: number): FootprintScratch {
+  if (!fpScratch) {
+    fpScratch = {
+      pixels,
+      halfPixels,
+      rowSumPixels,
+      absRes: new Uint16Array(pixels),
+      rowSum: new Uint32Array(rowSumPixels),
+      hist: new Uint32Array(511),
+      sizes: new Uint32Array(511),
+      smooth: new Float32Array(halfPixels),
+      seen: new Uint8Array(pixels),
+      stack: new Int32Array(pixels),
+    };
+    return fpScratch;
+  }
+  if (pixels > fpScratch.pixels) {
+    fpScratch.pixels = pixels;
+    fpScratch.absRes = new Uint16Array(pixels);
+    fpScratch.seen = new Uint8Array(pixels);
+    fpScratch.stack = new Int32Array(pixels);
+  }
+  if (halfPixels > fpScratch.halfPixels) {
+    fpScratch.halfPixels = halfPixels;
+    fpScratch.smooth = new Float32Array(halfPixels);
+  }
+  if (rowSumPixels > fpScratch.rowSumPixels) {
+    fpScratch.rowSumPixels = rowSumPixels;
+    fpScratch.rowSum = new Uint32Array(rowSumPixels);
+  }
+  return fpScratch;
+}
+
 /**
  * For each column, the lowest row of what differs from the bare floor and hangs down unbroken from the top edge of the
  * strip (the shins), or -1. Each row's overall brightness is matched to the floor first, so mains flicker, which slow
@@ -534,62 +641,118 @@ export function findFlights(contact: boolean[], samplesPerS: number): { from: nu
  */
 export function footprint(img: Grey, empty: Grey, minThreshold = MIN_THRESHOLD): Int16Array {
   const { w, h } = img;
-  const res = new Int16Array(w * h);
-  const hist = new Uint32Array(511);
-  for (let y = 0; y < h; y++) {
-    hist.fill(0);
-    for (let x = 0; x < w; x++) hist[img.data[y * w + x] - empty.data[y * w + x] + 255]++;
-    const off = histMedian(hist, w) - 255;
-    for (let x = 0; x < w; x++) res[y * w + x] = img.data[y * w + x] - empty.data[y * w + x] - off;
-  }
-  const sizes = new Uint32Array(511);
-  for (let p = 0; p < w * h; p++) sizes[abs(res[p])]++;
-  const sigma = 1.4826 * histMedian(sizes, w * h);
-  const thr = max(minThreshold, 4 * sigma);
-  // Up among the shins a leg can be nearly the colour of the wall behind it, so there a fainter difference counts,
-  // averaged over 3×3 pixels to keep noise from breaking the leg into specks. Near the floor (the lowest third or so of
-  // the strip, the floor being 85 % of the way down), where a gap of a few pixels decides, only a clear difference in
-  // the pixel itself does.
+  const pixels = w * h;
+  const bottom = new Int16Array(w).fill(-1);
+  if (pixels === 0) return bottom;
   const half = round(h * 0.65);
-  const smooth = new Float32Array(w * half);
-  for (let y = 0; y < half; y++) {
+  const limit = w * half;
+  const rowSumRows = min(h, half + 1);
+  const sc = getFootprintScratch(pixels, limit, w * rowSumRows);
+  const { absRes, rowSum, hist, sizes, smooth, seen, stack } = sc;
+  const imgData = img.data;
+  const empData = empty.data;
+
+  sizes.fill(0);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    hist.fill(0);
+    for (let x = 0; x < w; x++) hist[imgData[row + x] - empData[row + x] + 255]++;
+    const off = histMedian(hist, w) - 255;
     for (let x = 0; x < w; x++) {
-      let sum = 0;
-      let cnt = 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const yy = y + dy;
-          const xx = x + dx;
-          if (yy < 0 || yy >= h || xx < 0 || xx >= w) continue;
-          sum += abs(res[yy * w + xx]);
-          cnt++;
+      const p = row + x;
+      const d = imgData[p] - empData[p] - off;
+      const a = d < 0 ? -d : d;
+      absRes[p] = a;
+      sizes[a]++;
+    }
+  }
+  const sigma = 1.4826 * histMedian(sizes, pixels);
+  const thr = max(minThreshold, 4 * sigma);
+
+  // Separable 3x3 box average over rows [0, half): exact integer sums give bit-identical Float32Array results.
+  if (half > 0) {
+    if (w === 1) {
+      for (let y = 0; y < rowSumRows; y++) rowSum[y] = absRes[y];
+    } else {
+      const lastX = w - 1;
+      for (let y = 0; y < rowSumRows; y++) {
+        const row = y * w;
+        rowSum[row] = absRes[row] + absRes[row + 1];
+        for (let x = 1; x < lastX; x++) rowSum[row + x] = absRes[row + x - 1] + absRes[row + x] + absRes[row + x + 1];
+        rowSum[row + lastX] = absRes[row + lastX - 1] + absRes[row + lastX];
+      }
+    }
+    const lastX = w - 1;
+    for (let y = 0; y < half; y++) {
+      const row = y * w;
+      const hasUp = y > 0;
+      const hasDn = y + 1 < h;
+      const yCnt = (hasUp ? 1 : 0) + 1 + (hasDn ? 1 : 0);
+      const upRow = row - w;
+      const dnRow = row + w;
+      if (hasUp && hasDn && w > 2) {
+        smooth[row] = (rowSum[upRow] + rowSum[row] + rowSum[dnRow]) / 6;
+        for (let x = 1; x < lastX; x++) {
+          smooth[row + x] = (rowSum[upRow + x] + rowSum[row + x] + rowSum[dnRow + x]) / 9;
+        }
+        smooth[row + lastX] = (rowSum[upRow + lastX] + rowSum[row + lastX] + rowSum[dnRow + lastX]) / 6;
+      } else {
+        for (let x = 0; x < w; x++) {
+          let sum = rowSum[row + x];
+          if (hasUp) sum += rowSum[upRow + x];
+          if (hasDn) sum += rowSum[dnRow + x];
+          const xCnt = (x > 0 ? 1 : 0) + 1 + (x < lastX ? 1 : 0);
+          smooth[row + x] = sum / (yCnt * xCnt);
         }
       }
-      smooth[y * w + x] = sum / cnt;
     }
   }
+
   // Averaged sizes of differences (signs would cancel where a dark shin meets a white sock): noise alone averages 0.8 σ.
   const faint = max(minThreshold / 2, 1.6 * sigma);
-  const differs = (p: number) => (p < w * half ? smooth[p] > faint : abs(res[p]) > thr);
-  const seen = new Uint8Array(w * h);
-  const stack: number[] = [];
-  for (let x = 0; x < w; x++)
-    if (differs(x)) {
+  seen.fill(0, 0, pixels);
+  let top = 0;
+  for (let x = 0; x < w; x++) {
+    if (x < limit ? smooth[x] > faint : absRes[x] > thr) {
       seen[x] = 1;
-      stack.push(x);
+      stack[top++] = x;
     }
-  const bottom = new Int16Array(w).fill(-1);
-  while (stack.length) {
-    const p = stack.pop()!;
-    const x = p % w;
-    const y = (p - x) / w;
+  }
+  const lastX = w - 1;
+  const lastY = h - 1;
+  while (top > 0) {
+    const p = stack[--top];
+    const y = (p / w) | 0;
+    const x = p - y * w;
     if (y > bottom[x]) bottom[x] = y;
-    const next = [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, y > 0 ? p - w : -1, y < h - 1 ? p + w : -1];
-    for (const q of next)
-      if (q >= 0 && !seen[q] && differs(q)) {
+    if (x > 0) {
+      const q = p - 1;
+      if (!seen[q] && (q < limit ? smooth[q] > faint : absRes[q] > thr)) {
         seen[q] = 1;
-        stack.push(q);
+        stack[top++] = q;
       }
+    }
+    if (x < lastX) {
+      const q = p + 1;
+      if (!seen[q] && (q < limit ? smooth[q] > faint : absRes[q] > thr)) {
+        seen[q] = 1;
+        stack[top++] = q;
+      }
+    }
+    if (y > 0) {
+      const q = p - w;
+      if (!seen[q] && (q < limit ? smooth[q] > faint : absRes[q] > thr)) {
+        seen[q] = 1;
+        stack[top++] = q;
+      }
+    }
+    if (y < lastY) {
+      const q = p + w;
+      if (!seen[q] && (q < limit ? smooth[q] > faint : absRes[q] > thr)) {
+        seen[q] = 1;
+        stack[top++] = q;
+      }
+    }
   }
   return bottom;
 }
@@ -601,131 +764,308 @@ export function footprint(img: Grey, empty: Grey, minThreshold = MIN_THRESHOLD):
  * against.
  */
 export function contactSeries(strips: Grey[], empty: Grey, eps: number, hold: number, span: number, segment?: number[]): boolean[] {
-  const bottoms = strips.map((s) => footprint(s, empty));
+  const n = strips.length;
+  const bottoms = new Array<Int16Array>(n);
+  for (let k = 0; k < n; k++) bottoms[k] = footprint(strips[k], empty);
   const { w, h } = empty;
-  const n = bottoms.length;
   const ground = new Int16Array(w).fill(-1);
-  const pts: [number, number][] = [];
-  // Each column's bottom, smoothed over `span` frames either side: in the fine pass the edge of a faint mirror image on a
-  // glossy floor wobbles a pixel or two with noise. A median keeps the step a take-off or landing makes where it is, and
-  // a column with nothing in it counts, so a foot that has moved on doesn't linger.
-  const seg = (k: number) => (segment ? segment[k] : 0);
-  const steady = bottoms.map((b, k) => {
-    const out = new Int16Array(w);
-    const near: number[] = [];
-    for (let x = 0; x < w; x++) {
-      if (b[x] < 0) {
-        out[x] = -1;
-        continue;
+  const ptsX: number[] = [];
+  const ptsY: number[] = [];
+
+  // Each column's bottom, smoothed over `span` frames either side: 1–5 element inline sorting networks avoid per-pixel `.sort()`.
+  let steady: Int16Array[];
+  if (span <= 0) {
+    steady = bottoms;
+  } else {
+    steady = new Array<Int16Array>(n);
+    const tmp = span > 2 ? new Int16Array(2 * span + 1) : null;
+    for (let k = 0; k < n; k++) {
+      const b = bottoms[k];
+      const out = new Int16Array(w);
+      const sk = segment ? segment[k] : 0;
+      let loK = k;
+      const minK = max(0, k - span);
+      while (loK > minK && (segment ? segment[loK - 1] : 0) === sk) loK--;
+      let hiK = k;
+      const maxK = min(n - 1, k + span);
+      while (hiK < maxK && (segment ? segment[hiK + 1] : 0) === sk) hiK++;
+      const len = hiK - loK + 1;
+      if (len === 1) {
+        out.set(b);
+      } else if (len === 2) {
+        const b0 = bottoms[loK];
+        const b1 = bottoms[hiK];
+        for (let x = 0; x < w; x++) {
+          if (b[x] < 0) out[x] = -1;
+          else out[x] = b0[x] > b1[x] ? b0[x] : b1[x];
+        }
+      } else if (len === 3) {
+        const b0 = bottoms[loK];
+        const b1 = bottoms[loK + 1];
+        const b2 = bottoms[loK + 2];
+        for (let x = 0; x < w; x++) {
+          if (b[x] < 0) {
+            out[x] = -1;
+            continue;
+          }
+          const a = b0[x];
+          const c = b1[x];
+          const d = b2[x];
+          out[x] = a <= c ? (c <= d ? c : a <= d ? d : a) : a <= d ? a : c <= d ? d : c;
+        }
+      } else if (len === 4) {
+        const b0 = bottoms[loK];
+        const b1 = bottoms[loK + 1];
+        const b2 = bottoms[loK + 2];
+        const b3 = bottoms[loK + 3];
+        for (let x = 0; x < w; x++) {
+          if (b[x] < 0) {
+            out[x] = -1;
+            continue;
+          }
+          let a = b0[x], c = b1[x], d = b2[x], e = b3[x], t: number;
+          if (a > c) { t = a; a = c; c = t; }
+          if (d > e) { t = d; d = e; e = t; }
+          if (a > d) { t = a; a = d; d = t; }
+          if (c > e) { t = c; c = e; e = t; }
+          out[x] = c > d ? c : d;
+        }
+      } else if (len === 5) {
+        const b0 = bottoms[loK];
+        const b1 = bottoms[loK + 1];
+        const b2 = bottoms[loK + 2];
+        const b3 = bottoms[loK + 3];
+        const b4 = bottoms[loK + 4];
+        for (let x = 0; x < w; x++) {
+          if (b[x] < 0) {
+            out[x] = -1;
+            continue;
+          }
+          let a = b0[x], c = b1[x], d = b2[x], e = b3[x], f = b4[x], t: number;
+          if (a > c) { t = a; a = c; c = t; }
+          if (d > e) { t = d; d = e; e = t; }
+          if (a > d) {
+            t = a; a = d; d = t;
+            t = c; c = e; e = t;
+          }
+          if (c > f) { t = c; c = f; f = t; }
+          out[x] = c < d ? (f < d ? f : d) : (e < c ? e : c);
+        }
+      } else {
+        const buf = tmp!;
+        for (let x = 0; x < w; x++) {
+          if (b[x] < 0) {
+            out[x] = -1;
+            continue;
+          }
+          for (let i = 0; i < len; i++) {
+            const v = bottoms[loK + i][x];
+            let j = i;
+            while (j > 0 && buf[j - 1] > v) {
+              buf[j] = buf[j - 1];
+              j--;
+            }
+            buf[j] = v;
+          }
+          out[x] = buf[len >> 1];
+        }
       }
-      near.length = 0;
-      for (let i = max(0, k - span); i <= min(n - 1, k + span); i++) if (seg(i) === seg(k)) near.push(bottoms[i][x]);
-      near.sort((p, q) => p - q);
-      out[x] = near[near.length >> 1];
+      steady[k] = out;
     }
-    return out;
-  });
-  // Only a column that is the lowest point around it (within ≈ 7 cm) can be touching: the sole behind toes that a
-  // push-off has tipped up hangs above the floor, and must not teach the detector a floor that high.
+  }
+
+  // Only a column that is the lowest point around it (within ≈ 7 cm) can be touching: O(W) monotonic deque sliding max.
   const reach = max(1, round(0.2 * h));
-  const lowest = steady.map((b) => {
+  const dq = new Int32Array(w);
+  const lowest = new Array<Int16Array>(n);
+  for (let k = 0; k < n; k++) {
+    const b = steady[k];
     const out = new Int16Array(w).fill(-1);
-    for (let x = 0; x < w; x++) {
-      if (b[x] < 0) continue;
-      let m = -1;
-      for (let i = max(0, x - reach); i <= min(w - 1, x + reach); i++) m = max(m, b[i]);
-      if (b[x] >= m - 1) out[x] = b[x];
+    let head = 0;
+    let tail = 0;
+    const initEnd = min(w, reach);
+    for (let i = 0; i < initEnd; i++) {
+      const bi = b[i];
+      while (head < tail && b[dq[tail - 1]] <= bi) tail--;
+      dq[tail++] = i;
     }
-    return out;
-  });
+    for (let x = 0; x < w; x++) {
+      const r = x + reach;
+      if (r < w) {
+        const br = b[r];
+        while (head < tail && b[dq[tail - 1]] <= br) tail--;
+        dq[tail++] = r;
+      }
+      const l = x - reach;
+      while (head < tail && dq[head] < l) head++;
+      const bx = b[x];
+      if (bx >= 0) {
+        const m = head < tail ? b[dq[head]] : -1;
+        if (bx >= m - 1) out[x] = bx;
+      }
+    }
+    lowest[k] = out;
+  }
+
   // How far above the floor a still foot counts as hovering (≈ 15 mm: the strip is about a fifth of the athlete's
   // height).
   const tol = max(1, round(h / 24));
-  // A fine-pass window reaches at most three coarse steps at the usual rate (≈ 0.13 s) past the take-off or landing it
-  // is around, less than the shortest flight, so it can't hold a whole flight. A column that reached lower both before
-  // and after a level it held, in the same window, stood through it (see the line below). The coarse pass has no
-  // windows: its one series runs through every flight, and a foot reaches lower before and after the top of one.
   const stood = new Uint8Array(w);
-  const lowerBy = (x: number, k: number, dir: number, level: number) => {
-    for (let i = k + dir; i >= 0 && i < n && seg(i) === seg(k); i += dir) if (steady[i][x] > level + tol) return true;
-    return false;
-  };
+  const prefMax = segment != null ? new Int16Array(n) : null;
+  const suffMax = segment != null ? new Int16Array(n) : null;
   for (let x = 0; x < w; x++) {
-    // `hold` frames in a row within two pixels (the sole's edge wobbles with noise). A foot in the air rarely holds still
-    // that long, except near the top of a flight, or when a run-up carries it forward as it rises and a column sees its
-    // sloping sole at one height for a few frames.
-    for (let k = 0; k + hold - 1 < lowest.length; k++) {
-      if (segment && segment[k] !== segment[k + hold - 1]) continue;
+    if (segment != null && n > 0) {
+      const pm = prefMax!;
+      const sm = suffMax!;
+      pm[0] = steady[0][x];
+      for (let i = 1; i < n; i++) {
+        const v = steady[i][x];
+        pm[i] = segment[i] === segment[i - 1] && pm[i - 1] > v ? pm[i - 1] : v;
+      }
+      sm[n - 1] = steady[n - 1][x];
+      for (let i = n - 2; i >= 0; i--) {
+        const v = steady[i][x];
+        sm[i] = segment[i] === segment[i + 1] && sm[i + 1] > v ? sm[i + 1] : v;
+      }
+    }
+    for (let k = 0; k + hold - 1 < n; k++) {
+      const kEnd = k + hold - 1;
+      if (segment && segment[k] !== segment[kEnd]) continue;
       let lo = Infinity;
       let hi = -1;
-      for (let i = k; i < k + hold && hi - lo <= 2; i++) {
+      for (let i = k; i <= kEnd && hi - lo <= 2; i++) {
         const v = lowest[i][x];
-        if (v < 0) hi = Infinity;
-        lo = min(lo, v);
-        hi = max(hi, v);
+        if (v < 0) {
+          hi = Infinity;
+          break;
+        }
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
       }
       if (hi - lo <= 2) {
-        const inside = segment != null && lowerBy(x, k, -1, hi) && lowerBy(x, k + hold - 1, 1, hi);
+        let inside = false;
+        if (segment != null) {
+          const threshold = hi + tol;
+          const lowerBefore = k > 0 && segment[k - 1] === segment[k] && prefMax![k - 1] > threshold;
+          const lowerAfter = kEnd + 1 < n && segment[kEnd + 1] === segment[kEnd] && suffMax![kEnd + 1] > threshold;
+          inside = lowerBefore && lowerAfter;
+        }
         if (hi > ground[x]) stood[x] = inside ? 1 : 0;
         else if (hi === ground[x] && inside) stood[x] = 1;
-        ground[x] = max(ground[x], hi);
+        if (hi > ground[x]) ground[x] = hi;
       }
     }
     // The floor is in the lower half of the strip; a foot hanging at the top edge near the peak is not standing.
     if (ground[x] >= 0 && ground[x] < h / 2) ground[x] = -1;
-    if (ground[x] >= 0) pts.push([x, ground[x]]);
+    if (ground[x] >= 0) {
+      ptsX.push(x);
+      ptsY.push(ground[x]);
+    }
   }
-  // Most columns that held still held still on the floor; one that held well above its neighbours saw a foot hovering
-  // at the top of a low jump. Mirror images on a glossy floor only make a standing foot reach lower, so they never look
-  // like that.
-  const onFloor = pts.filter(([x, y]) => {
-    const near = pts.filter(([x2]) => abs(x2 - x) <= h).map(([, y2]) => y2);
-    return y >= middle(near) - tol;
-  });
-  // A foot carried forward at one height by a run-up can hold still over columns no foot stood near, and then it is its
-  // own only neighbour. So also measure every point against the line through all of them: drop the one furthest above
-  // it and refit, until none is more than that same margin above. One at a time, because the hovering points tilt the
-  // first line, and the floor at the far end of the strip can look high against it. A column that stood through its
-  // level is never dropped: on a glossy floor a foot on its toes holds two levels, with its mirror image and without it
-  // when compression cuts the neck between them (see the end), and the line, drawn mostly through feet with their
-  // mirror images, runs below the higher one.
-  let line = fitLine(onFloor);
-  while (line) {
-    const l = line;
-    const above = ([x, y]: [number, number]) => (stood[x] ? Infinity : y - l(x));
+
+  // Sliding window over x-sorted `pts` with a height histogram computes `middle(near)` exactly without O(W² log W) sorting.
+  const onFloorX: number[] = [];
+  const onFloorY: number[] = [];
+  const yHist = new Uint16Array(max(1, h));
+  const pLen = ptsX.length;
+  let wLo = 0;
+  let wHi = 0;
+  let wCnt = 0;
+  for (let i = 0; i < pLen; i++) {
+    const x = ptsX[i];
+    const y = ptsY[i];
+    const xMax = x + h;
+    const xMin = x - h;
+    while (wHi < pLen && ptsX[wHi] <= xMax) {
+      yHist[ptsY[wHi++]]++;
+      wCnt++;
+    }
+    while (wLo < wHi && ptsX[wLo] < xMin) {
+      yHist[ptsY[wLo++]]--;
+      wCnt--;
+    }
+    const target = (wCnt >> 1) + 1;
+    let acc = 0;
+    let med = 0;
+    for (let yv = 0; yv < h; yv++) {
+      acc += yHist[yv];
+      if (acc >= target) {
+        med = yv;
+        break;
+      }
+    }
+    if (y >= med - tol) {
+      onFloorX.push(x);
+      onFloorY.push(y);
+    }
+  }
+
+  // Drop hovering outliers one at a time, updating the line in O(1) via exact integer sufficient statistics.
+  let cnt = onFloorX.length;
+  let sx = 0;
+  let sy = 0;
+  let sxx0 = 0;
+  let sxy0 = 0;
+  for (let i = 0; i < cnt; i++) {
+    const x = onFloorX[i];
+    const y = onFloorY[i];
+    sx += x;
+    sy += y;
+    sxx0 += x * x;
+    sxy0 += x * y;
+  }
+  const alive = new Uint8Array(cnt).fill(1);
+  let mx = 0;
+  let my = 0;
+  let slope = 0;
+  const updateLine = () => {
+    if (cnt === 0) return false;
+    mx = sx / cnt;
+    my = sy / cnt;
+    const sxx = sxx0 - (sx * sx) / cnt;
+    const sxy = sxy0 - (sx * sy) / cnt;
+    slope = sxx > 0 ? max(-0.05, min(0.05, sxy / sxx)) : 0;
+    return true;
+  };
+  let hasLine = updateLine();
+  while (hasLine) {
     let worst = -1;
-    for (let i = 0; i < onFloor.length; i++) if (worst < 0 || above(onFloor[i]) < above(onFloor[worst])) worst = i;
-    if (above(onFloor[worst]) >= -tol) break;
-    onFloor.splice(worst, 1);
-    line = fitLine(onFloor);
+    let worstVal = Infinity;
+    for (let i = 0; i < onFloorX.length; i++) {
+      if (!alive[i]) continue;
+      const x = onFloorX[i];
+      const val = stood[x] ? Infinity : onFloorY[i] - (my + slope * (x - mx));
+      if (worst < 0 || val < worstVal) {
+        worst = i;
+        worstVal = val;
+      }
+    }
+    if (worst < 0 || worstVal >= -tol) break;
+    alive[worst] = 0;
+    const wx = onFloorX[worst];
+    const wy = onFloorY[worst];
+    cnt--;
+    sx -= wx;
+    sy -= wy;
+    sxx0 -= wx * wx;
+    sxy0 -= wx * wy;
+    hasLine = updateLine();
   }
+
   ground.fill(-1);
-  for (const [x, y] of onFloor) ground[x] = y;
+  for (let i = 0; i < onFloorX.length; i++) if (alive[i]) ground[onFloorX[i]] = onFloorY[i];
   const reaches = (b: Int16Array, slack: number) => {
     for (let x = 0; x < w; x++) {
-      if (b[x] < 0) continue;
-      const ref = ground[x] >= 0 ? ground[x] : line ? line(x) : Infinity;
-      if (b[x] >= ref - slack) return true;
+      const bx = b[x];
+      if (bx < 0) continue;
+      const ref = ground[x] >= 0 ? ground[x] : hasLine ? my + slope * (x - mx) : Infinity;
+      if (bx >= ref - slack) return true;
     }
     return false;
   };
-  // A frame whose own footprint reaches all the way to where the foot stood is down, whatever its neighbours show. On
-  // its toes, a foot meets its mirror image through a neck a pixel wide at the floor line, and video compression wipes
-  // that neck out in some frames: the footprint then stops at the sole. Late in a push-off that happens in most of the
-  // five frames the median above takes, and the median alone would call a foot still pushing off gone. Only the
-  // smoothed bottoms get `eps` of slack: a single frame's edge wobbles by that much in the air too.
-  return steady.map((b, k) => reaches(b, eps) || reaches(bottoms[k], 0));
-}
-
-function fitLine(pts: [number, number][]): ((x: number) => number) | null {
-  if (!pts.length) return null;
-  const n = pts.length;
-  const mx = pts.reduce((s, p) => s + p[0], 0) / n;
-  const my = pts.reduce((s, p) => s + p[1], 0) / n;
-  const sxx = pts.reduce((s, p) => s + (p[0] - mx) ** 2, 0);
-  const sxy = pts.reduce((s, p) => s + (p[0] - mx) * (p[1] - my), 0);
-  const slope = sxx > 0 ? max(-0.05, min(0.05, sxy / sxx)) : 0;
-  return (x) => my + slope * (x - mx);
+  const out = new Array<boolean>(n);
+  for (let k = 0; k < n; k++) out[k] = reaches(steady[k], eps) || reaches(bottoms[k], 0);
+  return out;
 }
 
 /** Single-frame flips are noise: a foot isn't down for one frame in the middle of a flight, or up for one mid-stance. */
@@ -755,85 +1095,129 @@ function histMedian(hist: Uint32Array, total: number): number {
  * where they don't (mid-flight) are the ones still to be found.
  */
 export function bareFloor(strips: Grey[]): Grey {
+  if (!strips.length) return { w: 0, h: 0, data: new Uint8Array(0) };
   const { w, h } = strips[0];
   const n = strips.length;
+  const pixels = w * h;
   const usual = medianOf(strips);
+  const usualData = usual.data;
   // Each strip with its rows' overall brightness matched to the usual strip (flicker).
   const norm = strips.map((s) => rowMatched(s, usual));
   const dev = new Uint32Array(256);
   let total = 0;
-  for (const f of norm)
-    for (let p = 0; p < w * h; p += 5) {
-      dev[min(255, abs(f[p] - usual.data[p]))]++;
+  for (let k = 0; k < n; k++) {
+    const f = norm[k];
+    for (let p = 0; p < pixels; p += 5) {
+      const d = abs(f[p] - usualData[p]);
+      dev[d < 255 ? d : 255]++;
       total++;
     }
+  }
   const sigma = max(1, 1.4826 * histMedian(dev, total));
   const thr = max(MIN_THRESHOLD, 4 * sigma);
-  // Still pixels: never more than noise away from usual, bar three frames. "More than noise" is 3 sigmas, not the 4
-  // that mark the athlete: a shin barely lighter than the wall, there in most frames, must not pass for still. And
-  // three frames, not a share of the clip: a short flight in a long clip uncovers the floor in only a few samples.
-  const still = new Uint8Array(w * h);
+  // Still pixels: never more than noise away from usual, bar three frames.
+  const still = new Uint8Array(pixels);
   const stillThr = max(MIN_THRESHOLD / 2, 3 * sigma);
   const allowed = 3;
-  for (let p = 0; p < w * h; p++) {
+  for (let p = 0; p < pixels; p++) {
+    const u = usualData[p];
     let moved = 0;
-    for (let k = 0; k < n && moved <= allowed; k++) if (abs(norm[k][p] - usual.data[p]) > stillThr) moved++;
+    for (let k = 0; k < n && moved <= allowed; k++) if (abs(norm[k][p] - u) > stillThr) moved++;
     still[p] = moved <= allowed ? 1 : 0;
   }
-  const out = new Uint8Array(w * h);
-  const vals = new Float32Array(n);
-  // The values a pixel keeps coming back to near `from`: the mean of those within 2.5 noise sigmas, moved until it
-  // settles. A shin a few noise sigmas off the wall stays out of the wall's group, however long the athlete stands.
-  const settle = (from: number) => {
+  const out = new Uint8Array(pixels);
+  const rad = 2.5 * sigma;
+  const leftRef = new Int16Array(w);
+  const rightRef = new Int16Array(w);
+  const freq = new Uint32Array(766);
+  const touched = new Int16Array(766);
+  const settleHist = (from: number, uCount: number) => {
     let at = from;
     let support = 0;
     for (let it = 0; it < 6; it++) {
       let sum = 0;
       support = 0;
-      for (let k = 0; k < n; k++)
-        if (abs(vals[k] - at) <= 2.5 * sigma) {
-          sum += vals[k];
-          support++;
+      for (let u = 0; u < uCount; u++) {
+        const v = touched[u];
+        if (abs(v - at) <= rad) {
+          const c = freq[v + 255];
+          sum += v * c;
+          support += c;
         }
+      }
       if (!support) break;
-      at = sum / support;
+      const next = sum / support;
+      if (next === at) break;
+      at = next;
     }
     return { at, support };
   };
   for (let y = 0; y < h; y++) {
+    const row = y * w;
+    // O(W) pre-scan of nearest left/right still reference pixels (stepping one further when still to clear edges).
+    let lastStill = -1;
     for (let x = 0; x < w; x++) {
-      const p = y * w + x;
+      if (lastStill < 0) leftRef[x] = -1;
+      else {
+        const i = lastStill > 0 && still[row + lastStill - 1] ? lastStill - 1 : lastStill;
+        leftRef[x] = usualData[row + i];
+      }
+      if (still[row + x]) lastStill = x;
+    }
+    let nextStill = -1;
+    for (let x = w - 1; x >= 0; x--) {
+      if (nextStill < 0) rightRef[x] = -1;
+      else {
+        const i = nextStill + 1 < w && still[row + nextStill + 1] ? nextStill + 1 : nextStill;
+        rightRef[x] = usualData[row + i];
+      }
+      if (still[row + x]) nextStill = x;
+    }
+    for (let x = 0; x < w; x++) {
+      const p = row + x;
       if (still[p]) {
-        out[p] = usual.data[p];
+        out[p] = usualData[p];
         continue;
       }
-      for (let k = 0; k < n; k++) vals[k] = norm[k][p];
-      // The nearest still pixels to the left and right show what is behind; whichever this pixel shows more often wins.
-      // A pixel the athlete never leaves takes its neighbours' background.
-      let best = { at: usual.data[p], support: 0 };
-      let fallback = -1;
-      for (const dir of [-1, 1]) {
-        let i = x + dir;
-        while (i >= 0 && i < w && !still[y * w + i]) i += dir;
-        if (i < 0 || i >= w) continue;
-        // The first still pixel can be one the athlete's edge half covers the whole time a foot stands: a blend that
-        // changes by less than noise when the foot leaves, and whose value can draw the search below into the sock's
-        // or shoe's group. The one beyond it, if still too, is clear of the edge.
-        if (i + dir >= 0 && i + dir < w && still[y * w + i + dir]) i += dir;
-        const ref = usual.data[y * w + i];
-        fallback = fallback < 0 ? ref : (fallback + ref) / 2;
-        const m = settle(ref);
-        if (m.support >= 3 && abs(m.at - ref) <= thr && m.support > best.support) best = m;
+      const lRef = leftRef[x];
+      const rRef = rightRef[x];
+      if (lRef < 0 && rRef < 0) {
+        out[p] = usualData[p];
+        continue;
       }
-      out[p] = max(0, min(255, round(best.support ? best.at : fallback >= 0 ? fallback : usual.data[p])));
+      let uCount = 0;
+      for (let k = 0; k < n; k++) {
+        const v = norm[k][p];
+        const idx = v + 255;
+        if (freq[idx] === 0) touched[uCount++] = v;
+        freq[idx]++;
+      }
+      let bestAt = usualData[p];
+      let bestSupport = 0;
+      let fallback = -1;
+      if (lRef >= 0) {
+        fallback = lRef;
+        const m = settleHist(lRef, uCount);
+        if (m.support >= 3 && abs(m.at - lRef) <= thr && m.support > bestSupport) {
+          bestAt = m.at;
+          bestSupport = m.support;
+        }
+      }
+      if (rRef >= 0) {
+        fallback = fallback < 0 ? rRef : (fallback + rRef) / 2;
+        if (rRef !== lRef) {
+          const m = settleHist(rRef, uCount);
+          if (m.support >= 3 && abs(m.at - rRef) <= thr && m.support > bestSupport) {
+            bestAt = m.at;
+            bestSupport = m.support;
+          }
+        }
+      }
+      for (let u = 0; u < uCount; u++) freq[touched[u] + 255] = 0;
+      out[p] = max(0, min(255, round(bestSupport ? bestAt : fallback >= 0 ? fallback : usualData[p])));
     }
   }
   return { w, h, data: out };
-}
-
-function middle(a: number[]): number {
-  const s = [...a].sort((p, q) => p - q);
-  return s[s.length >> 1];
 }
 
 /** Pixel-wise median of same-sized pictures. */
@@ -925,7 +1309,7 @@ function keepPerson(mask: Uint8Array, w: number, h: number, target?: { x: number
     boxes.push(b);
   }
   if (!sizes.length) return null;
-  const big = max(...sizes);
+  const big = arrayMax(sizes);
   if (big < 0.002 * w * h) return null;
   let chosen = sizes.indexOf(big);
   if (target) {

@@ -2,7 +2,7 @@ import * as Haptics from 'expo-haptics';
 import { useKeepAwake } from 'expo-keep-awake';
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { AccessibilityInfo, Alert, Animated, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -11,43 +11,85 @@ import { cheer, ease, FadeIn, impact, nextLayout, PressScale, Swap, tick, usePre
 import { ScoreScale } from '@/components/ScoreScale';
 import { AdjustmentNote } from '@/components/training';
 import { Button, Card, Empty, LoadFailed, Loading } from '@/components/ui';
-import { listPain, listTestJumps, setPain } from '@/db/pain';
+import { listTestJumps, setPain } from '@/db/pain';
 import { applyExerciseSwap, finishWorkout, getWorkout, lastLoads, lastPerformed, listSets, logSet, setSessionLoad, unlogSet, type LastPerformance, type Workout } from '@/db/training';
-import { addVbtSet, listVbtSets } from '@/db/vbt';
+import { addVbtSet } from '@/db/vbt';
 import { shortDate, toISODate } from '@/domain/dates';
 import { demoFor } from '@/domain/demos';
 import { parseNumber } from '@/domain/entry';
 import { adjustmentBadge, BACKUPS, canSwap, formatClock, lastPrefill, loadFamily, originCode, restRemaining, restSeconds, UNDO_MS, withSwaps } from '@/domain/floor';
 import { sessionLoad, workoutMinutes } from '@/domain/load';
-import { jumpVolumeNote, kneeStatus, PAIN_HINT, PAIN_LIMIT } from '@/domain/pain';
+import { jumpVolumeNote, kneeStatus, PAIN_HINT, PAIN_LIMIT, type PainEntry } from '@/domain/pain';
 import { formatPrescription, formatRpe, isLoaded, personalNote, planDay, setProblem, summarizeWorkout, type LoggedSet, type PersonalNumbers, type Prescription } from '@/domain/plan';
 import { allowanceText, checkSet, setTarget, STATE_LABEL, usualWarmupLoad, type DayReading } from '@/domain/target';
 import { LOAD_FROM_VBT } from '@/domain/vbt';
 import { decimal, tr } from '@/i18n';
 import { useAthlete } from '@/state/athlete';
-import { beginWorkout, loadDay, loadPersonalNumbers, loadSuggestions, loadTraining, sessionFor, type Day, type LoadSuggestion, type TrainingData } from '@/state/training';
+import { beginWorkout, createTrainingReadCache, loadDay, loadPersonalNumbers, loadSuggestions, loadTraining, sessionFor, type Day, type LoadSuggestion, type TrainingData } from '@/state/training';
 import { colors, fonts, radius, text } from '@/theme';
 
-type Loaded =
-  | {
-      data: TrainingData;
-      workout: Workout;
-      sets: LoggedSet[];
-      loads: Record<string, number>;
-      /** Latest reps and weight per exercise, including sets logged with no weight. */
-      performed: Record<string, LastPerformance>;
-      suggested: Record<string, LoadSuggestion>;
-      day: Day & DayReading;
-      /** Usual warm-up load per VBT lift. */
-      warmupKg: Record<string, number | null>;
-      personal: PersonalNumbers;
-      knee: ReturnType<typeof kneeStatus>;
-      /** The worst knee pain during this day's training, once given. */
-      pain: number | null;
-      /** Jump-test attempts the same day, which count towards the day's jumps. */
-      testJumps: number;
-    }
-  | 'none';
+type LoadedData = {
+  data: TrainingData;
+  workout: Workout;
+  sets: LoggedSet[];
+  loads: Record<string, number>;
+  /** Latest reps and weight per exercise, including sets logged with no weight. */
+  performed: Record<string, LastPerformance>;
+  suggested: Record<string, LoadSuggestion>;
+  day: Day & DayReading;
+  /** Usual warm-up load per VBT lift. */
+  warmupKg: Record<string, number | null>;
+  personal: PersonalNumbers;
+  painEntries: PainEntry[];
+  knee: ReturnType<typeof kneeStatus>;
+  /** The worst knee pain during this day's training, once given. */
+  pain: number | null;
+  /** Jump-test attempts the same day, which count towards the day's jumps. */
+  testJumps: number;
+};
+
+type Loaded = LoadedData | 'none';
+
+const setKey = (code: string, setNo: number) => `${code}:${setNo}`;
+
+function sameLoggedSet(a: LoggedSet | undefined, b: LoggedSet | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.exercise_code === b.exercise_code &&
+    a.set_no === b.set_no &&
+    a.reps === b.reps &&
+    a.load_kg === b.load_kg &&
+    a.rpe === b.rpe &&
+    (a.mean_velocity ?? null) === (b.mean_velocity ?? null) &&
+    (a.trial_id ?? null) === (b.trial_id ?? null)
+  );
+}
+
+function upsertLocalSet(sets: LoggedSet[], next: LoggedSet): LoggedSet[] {
+  const idx = sets.findIndex((s) => s.exercise_code === next.exercise_code && s.set_no === next.set_no);
+  const merged = idx >= 0 && next.trial_id == null && sets[idx].trial_id != null ? { ...next, trial_id: sets[idx].trial_id } : next;
+  if (idx >= 0) {
+    const copy = sets.slice();
+    copy[idx] = merged;
+    return copy;
+  }
+  return [...sets, merged].sort((a, b) => a.exercise_code.localeCompare(b.exercise_code) || a.set_no - b.set_no);
+}
+
+function removeLocalSet(sets: LoggedSet[], code: string, setNo: number): LoggedSet[] {
+  return sets.filter((s) => !(s.exercise_code === code && s.set_no === setNo));
+}
+
+function upsertLocalPain(entries: PainEntry[], entry: PainEntry): PainEntry[] {
+  const idx = entries.findIndex((e) => e.date === entry.date && e.kind === entry.kind);
+  if (idx >= 0) {
+    const copy = entries.slice();
+    copy[idx] = entry;
+    return copy;
+  }
+  return [...entries, entry].sort((a, b) => a.date.localeCompare(b.date) || b.kind.localeCompare(a.kind));
+}
 
 export default function WorkoutScreen() {
   const { date } = useLocalSearchParams<{ date: string }>();
@@ -61,6 +103,16 @@ export default function WorkoutScreen() {
   const [undo, setUndo] = useState<LoggedSet | null>(null);
   const [rest, setRest] = useState<{ id: number; seconds: number } | null>(null);
   const restSeq = useRef(0);
+  const reloadSeq = useRef(0);
+  const loadedRef = useRef<Loaded | null>(loaded);
+  const undoRef = useRef<LoggedSet | null>(undo);
+  useEffect(() => {
+    loadedRef.current = loaded;
+  }, [loaded]);
+  useEffect(() => {
+    undoRef.current = undo;
+  }, [undo]);
+  const inFlight = useRef(new Set<string>());
   const startRest = useCallback((p: Pick<Prescription, 'code' | 'kind'>) => {
     restSeq.current += 1;
     setRest({ id: restSeq.current, seconds: restSeconds(p) });
@@ -75,29 +127,35 @@ export default function WorkoutScreen() {
 
   const reload = useCallback(async () => {
     if (!current) return;
+    const seq = ++reloadSeq.current;
     const data = await loadTraining(db, current.id);
     // The training tab normally starts the workout; starting here too covers opening it directly.
     const workout = data && ((await getWorkout(db, data.plan.id, date)) ?? (await beginWorkout(db, data, date)));
+    if (seq !== reloadSeq.current) return;
     if (!data || !workout) return setLoaded('none');
     const planned = planDay(data.template, data.plan, date);
-    const painEntries = await listPain(db, current.id);
+    const shared = createTrainingReadCache(db, current.id);
+    const [painEntries, day, sets, loads, performed, personal, testJumps] = await Promise.all([
+      shared.pain(),
+      loadDay(db, data.plan, date, workout, shared),
+      listSets(db, workout.id),
+      lastLoads(db, current.id),
+      lastPerformed(db, current.id),
+      loadPersonalNumbers(db, current.id, date, shared),
+      listTestJumps(db, current.id, date),
+    ]);
     const knee = kneeStatus(painEntries, date);
     const swapped = planned ? withSwaps(sessionFor(planned, workout, null, knee?.light).session.items, workout.swaps) : [];
     // Smith squats use the back squat's 1RM. The displayed code stays on the card.
     const items = swapped.map((p) => (loadFamily(p.code) === p.code ? p : { ...p, code: loadFamily(p.code) }));
-    const day = await loadDay(db, data.plan, date, workout);
     const lifts = [...new Set(items.map((p) => LOAD_FROM_VBT[p.code]).filter((l): l is string => l != null))];
-    const [sets, loads, performed, suggested, warmups, personal, testJumps] = await Promise.all([
-      listSets(db, workout.id),
-      lastLoads(db, current.id),
-      lastPerformed(db, current.id),
-      loadSuggestions(db, current.id, items, date, day),
-      Promise.all(lifts.map(async (l) => [l, usualWarmupLoad(await listVbtSets(db, current.id, l), date)] as const)),
-      loadPersonalNumbers(db, current.id, date),
-      listTestJumps(db, current.id, date),
+    const [suggested, warmups] = await Promise.all([
+      loadSuggestions(db, current.id, items, date, day, shared),
+      Promise.all(lifts.map(async (l) => [l, usualWarmupLoad(await shared.vbtSets(l), date)] as const)),
     ]);
+    if (seq !== reloadSeq.current) return;
     const pain = painEntries.find((e) => e.date === date && e.kind === 'session')?.score ?? null;
-    setLoaded({ data, workout, sets, loads, performed, suggested, day, warmupKg: Object.fromEntries(warmups), personal, knee, pain, testJumps });
+    setLoaded({ data, workout, sets, loads, performed, suggested, day, warmupKg: Object.fromEntries(warmups), personal, painEntries, knee, pain, testJumps });
   }, [db, current, date]);
 
   const open = useCallback(() => {
@@ -107,6 +165,290 @@ export default function WorkoutScreen() {
     );
   }, [reload]);
   useFocusEffect(open);
+
+  const loadedData = loaded && loaded !== 'none' ? loaded : null;
+  const loadedTraining = loadedData?.data ?? null;
+  const loadedWorkout = loadedData?.workout ?? null;
+  const loadedKneeLight = loadedData?.knee?.light ?? null;
+  const loadedSets = loadedData?.sets ?? null;
+  const planned = useMemo(
+    () => (loadedTraining ? planDay(loadedTraining.template, loadedTraining.plan, date) : null),
+    [loadedTraining, date],
+  );
+  const plannedSession = useMemo(
+    () => (planned && loadedWorkout ? sessionFor(planned, loadedWorkout, null, loadedKneeLight) : null),
+    [planned, loadedWorkout, loadedKneeLight],
+  );
+  const session = useMemo(
+    () => (plannedSession && loadedWorkout ? { ...plannedSession.session, items: withSwaps(plannedSession.session.items, loadedWorkout.swaps) } : null),
+    [plannedSession, loadedWorkout],
+  );
+  const setIndex = useMemo(() => {
+    const byKey = new Map<string, LoggedSet>();
+    const nosByCode = new Map<string, number[]>();
+    const list = loadedSets ?? [];
+    for (const s of list) {
+      byKey.set(setKey(s.exercise_code, s.set_no), s);
+      const nos = nosByCode.get(s.exercise_code);
+      if (nos) nos.push(s.set_no);
+      else nosByCode.set(s.exercise_code, [s.set_no]);
+    }
+    return { byKey, nosByCode };
+  }, [loadedSets]);
+
+  const toggle = useCallback(
+    async (p: Prescription, setNo: number, entry: LoggedSet | null) => {
+      const cur = loadedRef.current;
+      if (!cur || cur === 'none') return;
+      const lock = `set:${p.code}:${setNo}`;
+      if (inFlight.current.has(lock)) return;
+      inFlight.current.add(lock);
+      try {
+        if (entry) {
+          impact('light');
+          await logSet(db, cur.workout.id, entry);
+          startRest(p);
+        } else {
+          tick();
+          await unlogSet(db, cur.workout.id, p.code, setNo);
+        }
+        // A stop note may appear or go: the cards below ease to their new place.
+        nextLayout();
+        setLoaded((prev) => {
+          if (!prev || prev === 'none') return prev;
+          const sets = entry ? upsertLocalSet(prev.sets, entry) : removeLocalSet(prev.sets, p.code, setNo);
+          return { ...prev, sets };
+        });
+        // The note below is not a pop-up any more, so a screen reader is told about it.
+        const v = entry?.mean_velocity;
+        if (v == null) return;
+        const latest = loadedRef.current;
+        const curSets = latest && latest !== 'none' ? latest.sets : cur.sets;
+        const others = curSets.filter((s) => s.exercise_code === p.code && s.set_no !== setNo && s.mean_velocity != null).map((s) => s.mean_velocity!);
+        const check = checkSet(v, cur.suggested[loadFamily(p.code)]?.minV ?? null, others.length ? Math.max(...others) : null);
+        if (check.stop) {
+          warn();
+          AccessibilityInfo.announceForAccessibility([tr('今天到这里为止'), tr('{why}。{name}剩下的组今天不做了，硬练只会积累疲劳。', { why: check.why, name: p.name })].join(' '));
+        }
+      } catch (e) {
+        console.error('Could not save set:', e);
+        Alert.alert(tr('保存失败'), e instanceof Error ? e.message : String(e));
+      } finally {
+        inFlight.current.delete(lock);
+      }
+    },
+    [db, startRest],
+  );
+
+  const duplicate = useCallback(
+    async (p: Prescription, entry: LoggedSet) => {
+      const cur = loadedRef.current;
+      if (!cur || cur === 'none') return;
+      const lock = `dup:${p.code}`;
+      if (inFlight.current.has(lock)) return;
+      inFlight.current.add(lock);
+      try {
+        let maxNo = p.sets;
+        for (const s of cur.sets) {
+          if (s.exercise_code === p.code && s.set_no > maxNo) maxNo = s.set_no;
+        }
+        const copy: LoggedSet = {
+          exercise_code: p.code,
+          set_no: maxNo + 1,
+          reps: entry.reps,
+          load_kg: entry.load_kg,
+          rpe: entry.rpe,
+          mean_velocity: entry.mean_velocity ?? null,
+        };
+        await logSet(db, cur.workout.id, copy);
+        Haptics.selectionAsync();
+        startRest(p);
+        nextLayout();
+        setLoaded((prev) => (prev && prev !== 'none' ? { ...prev, sets: upsertLocalSet(prev.sets, copy) } : prev));
+      } catch (e) {
+        console.error('Could not duplicate set:', e);
+        Alert.alert(tr('保存失败'), e instanceof Error ? e.message : String(e));
+      } finally {
+        inFlight.current.delete(lock);
+      }
+    },
+    [db, startRest],
+  );
+
+  const removeSet = useCallback(
+    async (entry: LoggedSet) => {
+      const cur = loadedRef.current;
+      if (!cur || cur === 'none') return;
+      const lock = `set:${entry.exercise_code}:${entry.set_no}`;
+      if (inFlight.current.has(lock)) return;
+      inFlight.current.add(lock);
+      try {
+        await unlogSet(db, cur.workout.id, entry.exercise_code, entry.set_no);
+        setUndo(entry);
+        Haptics.selectionAsync();
+        nextLayout();
+        setLoaded((prev) => (prev && prev !== 'none' ? { ...prev, sets: removeLocalSet(prev.sets, entry.exercise_code, entry.set_no) } : prev));
+      } catch (e) {
+        console.error('Could not remove set:', e);
+        Alert.alert(tr('保存失败'), e instanceof Error ? e.message : String(e));
+      } finally {
+        inFlight.current.delete(lock);
+      }
+    },
+    [db],
+  );
+
+  const restore = useCallback(async () => {
+    const cur = loadedRef.current;
+    const set = undoRef.current;
+    if (!cur || cur === 'none' || !set) return;
+    const lock = `set:${set.exercise_code}:${set.set_no}`;
+    if (inFlight.current.has(lock)) return;
+    inFlight.current.add(lock);
+    try {
+      await logSet(db, cur.workout.id, set);
+      setUndo(null);
+      Haptics.selectionAsync();
+      nextLayout();
+      setLoaded((prev) => (prev && prev !== 'none' ? { ...prev, sets: upsertLocalSet(prev.sets, set) } : prev));
+    } catch (e) {
+      console.error('Could not restore set:', e);
+      Alert.alert(tr('保存失败'), e instanceof Error ? e.message : String(e));
+    } finally {
+      inFlight.current.delete(lock);
+    }
+  }, [db]);
+
+  const swap = useCallback(
+    async (p: Prescription) => {
+      const cur = loadedRef.current;
+      const alt = BACKUPS[p.code];
+      if (!cur || cur === 'none' || !alt) return;
+      const lock = `swap:${p.code}`;
+      if (inFlight.current.has(lock)) return;
+      inFlight.current.add(lock);
+      try {
+        const result = await applyExerciseSwap(db, cur.workout.id, originCode(cur.workout.swaps, p.code), p.code, alt.code);
+        if (!result.ok) {
+          Alert.alert(result.problem);
+          return;
+        }
+        Haptics.selectionAsync();
+        nextLayout();
+        await reload();
+      } catch (e) {
+        console.error('Could not swap exercise:', e);
+        Alert.alert(tr('保存失败'), e instanceof Error ? e.message : String(e));
+      } finally {
+        inFlight.current.delete(lock);
+      }
+    },
+    [db, reload],
+  );
+
+  const logWarmup = useCallback(
+    async (lift: string, kg: number, v: number) => {
+      const cur = loadedRef.current;
+      if (!current || !cur || cur === 'none') return;
+      const lock = `warmup:${lift}`;
+      if (inFlight.current.has(lock)) return;
+      inFlight.current.add(lock);
+      try {
+        await addVbtSet(db, current.id, `warmup-${cur.workout.id}-${lift}`, lift, { load: kg, v, reps: null, source: 'manual' });
+        impact('light');
+        await reload();
+      } catch (e) {
+        console.error('Could not log warmup set:', e);
+        Alert.alert(tr('保存失败'), e instanceof Error ? e.message : String(e));
+      } finally {
+        inFlight.current.delete(lock);
+      }
+    },
+    [db, current, reload],
+  );
+
+  const recordPain = useCallback(
+    async (score: number) => {
+      if (!current) return;
+      const lock = 'pain';
+      if (inFlight.current.has(lock)) return;
+      inFlight.current.add(lock);
+      try {
+        const entry: PainEntry = { date, kind: 'session', score };
+        await setPain(db, current.id, entry);
+        setLoaded((prev) => {
+          if (!prev || prev === 'none') return prev;
+          const painEntries = upsertLocalPain(prev.painEntries, entry);
+          return { ...prev, painEntries, knee: kneeStatus(painEntries, date), pain: score };
+        });
+      } catch (e) {
+        console.error('Could not save knee pain:', e);
+        Alert.alert(tr('保存失败'), e instanceof Error ? e.message : String(e));
+      } finally {
+        inFlight.current.delete(lock);
+      }
+    },
+    [db, current, date],
+  );
+
+  const saveSessionLoad = useCallback(
+    async (v: { rpe: number | null; minutes: number | null }) => {
+      const cur = loadedRef.current;
+      if (!cur || cur === 'none') return;
+      const lock = 'sessionLoad';
+      if (inFlight.current.has(lock)) return;
+      inFlight.current.add(lock);
+      try {
+        await setSessionLoad(db, cur.workout.id, v);
+        setLoaded((prev) => {
+          if (!prev || prev === 'none') return prev;
+          const nextWorkout: Workout = { ...prev.workout };
+          if (v.rpe != null) nextWorkout.sessionRpe = v.rpe;
+          else delete nextWorkout.sessionRpe;
+          if (v.minutes != null) nextWorkout.durationMin = v.minutes;
+          else delete nextWorkout.durationMin;
+          return { ...prev, workout: nextWorkout };
+        });
+      } catch (e) {
+        console.error('Could not save session load:', e);
+        Alert.alert(tr('保存失败'), e instanceof Error ? e.message : String(e));
+      } finally {
+        inFlight.current.delete(lock);
+      }
+    },
+    [db],
+  );
+
+  const flushSessionLoad = useCallback(
+    (workoutId: number, v: { rpe: number | null; minutes: number | null }) => {
+      setSessionLoad(db, workoutId, v).catch((e) => {
+        console.error('Could not flush session load on unmount:', e);
+      });
+    },
+    [db],
+  );
+
+  const filmSet = useCallback((lift: string, p: Prescription, setNo: number, kg: number) => {
+    const cur = loadedRef.current;
+    if (!cur || cur === 'none') return;
+    router.push({
+      pathname: '/vbt/track',
+      params: {
+        lift,
+        session: `workout-${cur.workout.id}-${lift}`,
+        load: String(kg),
+        workoutId: String(cur.workout.id),
+        exerciseCode: p.code,
+        setNo: String(setNo),
+        targetReps: String(p.reps),
+        ...(p.rpe != null ? { targetRpe: String(p.rpe) } : {}),
+      },
+    });
+  }, []);
+
+  const replaySet = useCallback((trialId: number) => {
+    router.push({ pathname: '/vbt/replay', params: { trialId: String(trialId) } });
+  }, []);
 
   if (error) {
     return (
@@ -122,8 +464,7 @@ export default function WorkoutScreen() {
       </SafeAreaView>
     );
   }
-  const planned = loaded !== 'none' && planDay(loaded.data.template, loaded.data.plan, date);
-  if (loaded === 'none' || !planned) {
+  if (!loadedData || !planned || !plannedSession || !session) {
     return (
       <SafeAreaView style={styles.screen}>
         <Empty title={tr('这天没有安排训练')} hint={tr('回到训练页看看计划')} />
@@ -131,40 +472,14 @@ export default function WorkoutScreen() {
     );
   }
 
-  const { workout, sets, loads, performed, suggested, day, warmupKg, personal, knee, pain, testJumps } = loaded;
+  const { workout, sets, loads, performed, suggested, day, warmupKg, personal, knee, pain, testJumps } = loadedData;
   // A session made up (or logged) on a later day than planned.
   const startedOn = toISODate(new Date(workout.startedAt));
-  const plannedSession = sessionFor(planned, workout, null, knee?.light);
-  const session = { ...plannedSession.session, items: withSwaps(plannedSession.session.items, workout.swaps) };
   const adjustments = plannedSession.adjustments;
   const summary = summarizeWorkout(session, sets);
   const volume = jumpVolumeNote(summary.jumps + testJumps);
   const done = workout.finishedAt != null;
-  const logged = (code: string, n: number) => sets.find((s) => s.exercise_code === code && s.set_no === n);
   const allowance = allowanceText(day.state, day.block);
-
-  async function toggle(p: Prescription, setNo: number, entry: LoggedSet | null) {
-    if (entry) {
-      impact('light');
-      await logSet(db, workout.id, entry);
-      startRest(p);
-    } else {
-      tick();
-      await unlogSet(db, workout.id, p.code, setNo);
-    }
-    // A stop note may appear or go: the cards below ease to their new place.
-    nextLayout();
-    await reload();
-    // The note below is not a pop-up any more, so a screen reader is told about it.
-    const v = entry?.mean_velocity;
-    if (v == null) return;
-    const others = sets.filter((s) => s.exercise_code === p.code && s.set_no !== setNo && s.mean_velocity != null).map((s) => s.mean_velocity!);
-    const check = checkSet(v, suggested[loadFamily(p.code)]?.minV ?? null, others.length ? Math.max(...others) : null);
-    if (check.stop) {
-      warn();
-      AccessibilityInfo.announceForAccessibility([tr('今天到这里为止'), tr('{why}。{name}剩下的组今天不做了，硬练只会积累疲劳。', { why: check.why, name: p.name })].join(' '));
-    }
-  }
 
   // Whether the exercise's latest set with a bar speed says to stop; shown on its card instead of a pop-up mid-session.
   function stopWhy(p: Prescription): string | null {
@@ -173,66 +488,6 @@ export default function WorkoutScreen() {
     if (!last) return null;
     const others = timed.filter((s) => s !== last).map((s) => s.mean_velocity!);
     return checkSet(last.mean_velocity!, suggested[loadFamily(p.code)]?.minV ?? null, others.length ? Math.max(...others) : null).why;
-  }
-
-  async function duplicate(p: Prescription, entry: LoggedSet) {
-    const maxNo = Math.max(p.sets, ...sets.filter((s) => s.exercise_code === p.code).map((s) => s.set_no));
-    await logSet(db, workout.id, {
-      exercise_code: p.code,
-      set_no: maxNo + 1,
-      reps: entry.reps,
-      load_kg: entry.load_kg,
-      rpe: entry.rpe,
-      mean_velocity: entry.mean_velocity ?? null,
-    });
-    Haptics.selectionAsync();
-    startRest(p);
-    nextLayout();
-    await reload();
-  }
-
-  async function removeSet(entry: LoggedSet) {
-    await unlogSet(db, workout.id, entry.exercise_code, entry.set_no);
-    setUndo(entry);
-    Haptics.selectionAsync();
-    nextLayout();
-    await reload();
-  }
-
-  async function restore() {
-    if (!undo) return;
-    const set = undo;
-    setUndo(null);
-    await logSet(db, workout.id, set);
-    Haptics.selectionAsync();
-    nextLayout();
-    await reload();
-  }
-
-  async function swap(p: Prescription) {
-    const alt = BACKUPS[p.code];
-    if (!alt) return;
-    const result = await applyExerciseSwap(db, workout.id, originCode(workout.swaps, p.code), p.code, alt.code);
-    if (!result.ok) {
-      Alert.alert(result.problem);
-      return;
-    }
-    Haptics.selectionAsync();
-    nextLayout();
-    await reload();
-  }
-
-  async function logWarmup(lift: string, kg: number, v: number) {
-    if (!current) return;
-    await addVbtSet(db, current.id, `warmup-${workout.id}-${lift}`, lift, { load: kg, v, reps: null, source: 'manual' });
-    impact('light');
-    await reload();
-  }
-
-  async function recordPain(score: number) {
-    if (!current) return;
-    await setPain(db, current.id, { date, kind: 'session', score });
-    await reload();
   }
 
   async function finish() {
@@ -283,13 +538,7 @@ export default function WorkoutScreen() {
             </View>
             {workout.adjustments.length === 0 && <Text style={text.caption}>{workout.readiness === 'ready' ? tr('准备度正常，按计划完成。') : tr('没测 CMJ，按原计划完成。')}</Text>}
             {summary.jumps + testJumps > 0 && <Text style={[text.caption, volume.warn && { color: colors.warn }]}>{volume.text}</Text>}
-            <SessionLoad
-              workout={workout}
-              onSave={async (v) => {
-                await setSessionLoad(db, workout.id, v);
-                await reload();
-              }}
-            />
+            <SessionLoad workout={workout} onSave={saveSessionLoad} onFlush={flushSessionLoad} />
             <ScoreScale label={tr('训练中膝盖最疼几分')} value={pain} onPick={recordPain} hint={tr(PAIN_HINT)} warnAbove={PAIN_LIMIT} />
           </Card>
         )}
@@ -327,8 +576,10 @@ export default function WorkoutScreen() {
             stateLabel: STATE_LABEL[day.state],
           });
           const alt = BACKUPS[p.code];
-          const loggedNos = sets.filter((s) => s.exercise_code === p.code).map((s) => s.set_no);
-          const nos = [...Array.from({ length: p.sets }, (_, i) => i + 1), ...loggedNos.filter((n) => n > p.sets).sort((a, b) => a - b)];
+          const loggedNos = setIndex.nosByCode.get(p.code) ?? [];
+          const extraNos = loggedNos.filter((n) => n > p.sets).sort((a, b) => a - b);
+          const nos = [...Array.from({ length: p.sets }, (_, i) => i + 1), ...extraNos];
+          const why = !done ? stopWhy(p) : null;
           return (
           <Card key={p.code} style={{ gap: 8 }}>
             <View style={styles.exHead}>
@@ -394,8 +645,8 @@ export default function WorkoutScreen() {
               />
             )}
             {nos.map((n) => {
-              const entry = logged(p.code, n);
-              const prev = logged(p.code, n - 1);
+              const entry = setIndex.byKey.get(setKey(p.code, n));
+              const prev = setIndex.byKey.get(setKey(p.code, n - 1));
               // This workout's previous set, then the VBT-based weight, then what was lifted last time (eased for the day).
               const prevKg = prev?.load_kg ?? suggestion?.kg ?? eased?.kg ?? null;
               const suggestedReps = prev?.reps ?? last.reps ?? p.reps;
@@ -408,37 +659,20 @@ export default function WorkoutScreen() {
                   suggestedKg={prevKg}
                   suggestedReps={suggestedReps}
                   minV={suggestion?.minV ?? null}
-                  tracksVelocity={lift != null}
+                  lift={lift}
                   locked={done}
-                  onToggle={(e) => toggle(p, n, e)}
-                  onDuplicate={entry && !done ? () => duplicate(p, entry) : undefined}
-                  onDelete={entry && !done ? () => removeSet(entry) : undefined}
-                  onFilm={
-                    lift
-                      ? (kg) =>
-                          router.push({
-                            pathname: '/vbt/track',
-                            params: {
-                              lift,
-                              session: `workout-${workout.id}-${lift}`,
-                              load: String(kg),
-                              workoutId: String(workout.id),
-                              exerciseCode: p.code,
-                              setNo: String(n),
-                              targetReps: String(p.reps),
-                              ...(p.rpe != null ? { targetRpe: String(p.rpe) } : {}),
-                            },
-                          })
-                      : undefined
-                  }
-                  onReplay={entry?.trial_id != null ? () => router.push({ pathname: '/vbt/replay', params: { trialId: String(entry.trial_id) } }) : undefined}
+                  onToggle={toggle}
+                  onDuplicate={duplicate}
+                  onDelete={removeSet}
+                  onFilm={filmSet}
+                  onReplay={replaySet}
                 />
               );
             })}
-            {!done && stopWhy(p) && (
+            {why && (
               <FadeIn style={styles.stop}>
                 <Text style={styles.stopTitle}>{tr('今天到这里为止')}</Text>
-                <Text style={styles.dayLine}>{tr('{why}。{name}剩下的组今天不做了，硬练只会积累疲劳。', { why: stopWhy(p), name: p.name })}</Text>
+                <Text style={styles.dayLine}>{tr('{why}。{name}剩下的组今天不做了，硬练只会积累疲劳。', { why, name: p.name })}</Text>
               </FadeIn>
             )}
           </Card>
@@ -547,21 +781,7 @@ function WarmupRow({
   );
 }
 
-function SetRow({
-  p,
-  setNo,
-  entry,
-  suggestedKg,
-  suggestedReps,
-  minV,
-  tracksVelocity,
-  locked,
-  onToggle,
-  onDuplicate,
-  onDelete,
-  onFilm,
-  onReplay,
-}: {
+type SetRowProps = {
   p: Prescription;
   setNo: number;
   entry: LoggedSet | undefined;
@@ -570,23 +790,59 @@ function SetRow({
   suggestedReps: number;
   /** Today's pass line for the set's bar speed. */
   minV: number | null;
-  tracksVelocity: boolean;
+  lift?: string;
   locked: boolean;
-  onToggle: (e: LoggedSet | null) => void;
-  onDuplicate?: () => void;
-  onDelete?: () => void;
-  onFilm?: (kg: number) => void;
-  onReplay?: () => void;
-}) {
+  onToggle: (p: Prescription, setNo: number, e: LoggedSet | null) => void;
+  onDuplicate: (p: Prescription, entry: LoggedSet) => void;
+  onDelete: (entry: LoggedSet) => void;
+  onFilm: (lift: string, p: Prescription, setNo: number, kg: number) => void;
+  onReplay: (trialId: number) => void;
+};
+
+function sameSetRowProps(prev: SetRowProps, next: SetRowProps): boolean {
+  return (
+    prev.p === next.p &&
+    prev.setNo === next.setNo &&
+    sameLoggedSet(prev.entry, next.entry) &&
+    prev.suggestedKg === next.suggestedKg &&
+    prev.suggestedReps === next.suggestedReps &&
+    prev.minV === next.minV &&
+    prev.lift === next.lift &&
+    prev.locked === next.locked &&
+    prev.onToggle === next.onToggle &&
+    prev.onDuplicate === next.onDuplicate &&
+    prev.onDelete === next.onDelete &&
+    prev.onFilm === next.onFilm &&
+    prev.onReplay === next.onReplay
+  );
+}
+
+const SetRow = memo(function SetRow({
+  p,
+  setNo,
+  entry,
+  suggestedKg,
+  suggestedReps,
+  minV,
+  lift,
+  locked,
+  onToggle,
+  onDuplicate,
+  onDelete,
+  onFilm,
+  onReplay,
+}: SetRowProps) {
   const loaded = isLoaded(p);
+  const tracksVelocity = lift != null;
   const checkPress = usePressScale(0.94);
   const [reps, setReps] = useState(entry ? String(entry.reps) : '');
   const [kg, setKg] = useState(entry?.load_kg != null ? String(entry.load_kg) : '');
   const [rpe, setRpe] = useState(entry?.rpe != null ? formatRpe(entry.rpe) : '');
   const [v, setV] = useState(entry?.mean_velocity != null ? decimal(entry.mean_velocity, 2) : '');
   // A ticked set shows what was logged; taking the tick back leaves those numbers in place to fix, not blank boxes.
+  // Value-equality comparison avoids cascading resets when a reload returns equivalent objects.
   const [shown, setShown] = useState(entry);
-  if (entry !== shown) {
+  if (!sameLoggedSet(entry, shown)) {
     setShown(entry);
     if (entry) {
       setReps(String(entry.reps));
@@ -600,7 +856,7 @@ function SetRow({
   const below = entry?.mean_velocity != null && minV != null && entry.mean_velocity < minV;
 
   function press() {
-    if (checked) return onToggle(null);
+    if (checked) return onToggle(p, setNo, null);
     const r = num(reps) ?? suggestedReps;
     const load = loaded ? (num(kg) ?? suggestedKg) : null;
     const velocity = tracksVelocity ? num(v) : null;
@@ -610,14 +866,14 @@ function SetRow({
       Alert.alert(tr('请检查数字'), problem);
       return;
     }
-    onToggle({ exercise_code: p.code, set_no: setNo, reps: Math.round(r), load_kg: load, rpe: rpeLogged, mean_velocity: velocity });
+    onToggle(p, setNo, { exercise_code: p.code, set_no: setNo, reps: Math.round(r), load_kg: load, rpe: rpeLogged, mean_velocity: velocity });
   }
 
   function film() {
-    if (!onFilm) return;
+    if (!lift) return;
     const load = num(kg) ?? suggestedKg;
     if (load == null || load < 0) return Alert.alert(tr('先填这一组的重量'));
-    onFilm(load);
+    onFilm(lift, p, setNo, load);
   }
 
   return (
@@ -630,13 +886,13 @@ function SetRow({
         {p.rpe != null && <Field value={rpe} onChange={setRpe} placeholder={formatRpe(p.rpe)} unit="RPE" editable={!checked && !locked} decimal />}
         {tracksVelocity && <Field value={v} onChange={setV} placeholder={minV != null ? decimal(minV, 2) : '—'} unit="m/s" editable={!checked && !locked} decimal />}
       </View>
-      {tracksVelocity && !checked && !locked && onFilm && (
+      {tracksVelocity && !checked && !locked && (
         <PressScale scale={0.94} hitSlop={6} accessibilityLabel={tr('录像测 {name} 第 {setNo} 组速度', { name: p.name, setNo })} onPress={film} style={styles.iconBtn}>
           <Icon name="camera" size={18} color={colors.accent} />
         </PressScale>
       )}
-      {onReplay && (
-        <PressScale scale={0.94} hitSlop={6} accessibilityLabel={tr('查看 {name} 第 {setNo} 组轨迹视频', { name: p.name, setNo })} onPress={onReplay} style={styles.iconBtn}>
+      {entry?.trial_id != null && (
+        <PressScale scale={0.94} hitSlop={6} accessibilityLabel={tr('查看 {name} 第 {setNo} 组轨迹视频', { name: p.name, setNo })} onPress={() => onReplay(entry.trial_id!)} style={styles.iconBtn}>
           <Icon name="play" size={18} color={colors.accent} />
         </PressScale>
       )}
@@ -657,19 +913,19 @@ function SetRow({
           </Swap>
         </Animated.View>
       </Pressable>
-      {onDuplicate && (
-        <Pressable accessibilityRole="button" accessibilityLabel={tr('复制 {name} 第 {setNo} 组', { name: p.name, setNo })} hitSlop={8} onPress={onDuplicate} style={styles.textBtn}>
+      {entry && !locked && (
+        <Pressable accessibilityRole="button" accessibilityLabel={tr('复制 {name} 第 {setNo} 组', { name: p.name, setNo })} hitSlop={8} onPress={() => onDuplicate(p, entry)} style={styles.textBtn}>
           <Text style={styles.textBtnLabel}>{tr('复制')}</Text>
         </Pressable>
       )}
-      {onDelete && (
-        <Pressable accessibilityRole="button" accessibilityLabel={tr('删除 {name} 第 {setNo} 组', { name: p.name, setNo })} hitSlop={8} onPress={onDelete} style={styles.textBtn}>
+      {entry && !locked && (
+        <Pressable accessibilityRole="button" accessibilityLabel={tr('删除 {name} 第 {setNo} 组', { name: p.name, setNo })} hitSlop={8} onPress={() => onDelete(entry)} style={styles.textBtn}>
           <Text style={[styles.textBtnLabel, { color: colors.record }]}>{tr('删除')}</Text>
         </Pressable>
       )}
     </View>
   );
-}
+}, sameSetRowProps);
 
 /** Counts down a rest, holds the screen awake, then flashes. Less motion skips the fade and still shows the flash. */
 function RestOverlay({ seconds, reduce, onClose }: { seconds: number; reduce: boolean | null; onClose: () => void }) {
@@ -779,20 +1035,32 @@ function Stat({ label, value, unit }: { label: string; value: string; unit?: str
 }
 
 /** How hard the whole session was and how long it took: session RPE × minutes is the training load (domain/load.ts). */
-function SessionLoad({ workout, onSave }: { workout: Workout; onSave: (v: { rpe: number | null; minutes: number | null }) => void }) {
+function SessionLoad({
+  workout,
+  onSave,
+  onFlush,
+}: {
+  workout: Workout;
+  onSave: (v: { rpe: number | null; minutes: number | null }) => void;
+  onFlush: (workoutId: number, v: { rpe: number | null; minutes: number | null }) => void;
+}) {
   const [minutes, setMinutes] = useState(String(workout.durationMin ?? workoutMinutes(workout.startedAt, workout.finishedAt) ?? ''));
   const rpe = workout.sessionRpe ?? null;
   const typed = parseNumber(minutes);
   // The number pad has no return key, so the box may never lose focus before the page is left: minutes typed and not
-  // yet saved are saved on the way out.
+  // yet saved are flushed directly to the DB on unmount without triggering reload/setState.
   const unsaved = useRef<{ rpe: number | null; minutes: number | null } | null>(null);
-  const save = useRef(onSave);
+  const workoutIdRef = useRef(workout.id);
+  const flush = useRef(onFlush);
   useEffect(() => {
-    save.current = onSave;
-  }, [onSave]);
+    workoutIdRef.current = workout.id;
+  }, [workout.id]);
+  useEffect(() => {
+    flush.current = onFlush;
+  }, [onFlush]);
   useEffect(
     () => () => {
-      if (unsaved.current) save.current(unsaved.current);
+      if (unsaved.current) flush.current(workoutIdRef.current, unsaved.current);
     },
     [],
   );

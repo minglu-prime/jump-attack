@@ -15,6 +15,7 @@
  * (tools/jump-detect-validation), and flags for what makes it unfair to count. A flagged jump the athlete wants counted
  * anyway is listed in `keep`.
  */
+import { arrayMax, arrayMin } from './array';
 import { mean, sd } from './assess';
 import { MAX_CONTACT_S } from './dropJump';
 import { G, heightFromFlightTime } from './jump';
@@ -102,7 +103,7 @@ export function frameError(ftS: number, fps: number): number {
 /** `longContact`: a slow contact is the test (drop landing jump), so it isn't flagged. */
 export function analyseJumps(events: JumpEvents[], opts: { kind: AnalysisKind; captureFps: number; boxCm?: number; keep?: number[]; longContact?: boolean }): Analysis {
   const { kind, captureFps: fps } = opts;
-  if (fps <= 0) throw new Error('fps must be positive');
+  if (!Number.isFinite(fps) || fps <= 0) throw new Error('fps must be positive');
   const boxM = opts.boxCm != null ? opts.boxCm / 100 : undefined;
   const jumps: JumpResult[] = events.map((e, i) => {
     const prev = events[i - 1];
@@ -175,7 +176,7 @@ function summarise(jumps: JumpResult[], kind: AnalysisKind): AnalysisSummary {
   const used = jumps.filter((j) => j.counted);
   const pick = (f: (j: JumpResult) => number | undefined) => used.map(f).filter((v): v is number => v != null);
   const spread = (xs: number[], lowerIsBetter = false): Spread | undefined =>
-    xs.length ? { mean: mean(xs), best: lowerIsBetter ? Math.min(...xs) : Math.max(...xs) } : undefined;
+    xs.length ? { mean: mean(xs), best: lowerIsBetter ? arrayMin(xs) : arrayMax(xs) } : undefined;
   const cv = (xs: number[]) => (xs.length >= 2 ? (sd(xs) / mean(xs)) * 100 : undefined);
   const gct = pick((j) => j.gctS);
   const rsi = pick((j) => j.rsi);

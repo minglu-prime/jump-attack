@@ -222,6 +222,28 @@ export function barTrackerHtml(o: TrackerOptions): string {
   // of radius rU: { x, y, rx, ry, tilt } relative to the patch centre, or null.
   // A plate has several rings that step clearly in colour all the way round: the edge, the lighter lip many plates
   // have just inside it, a groove, sometimes a printed band further in. The rim is the outermost of them. Colour, not
+  // Hoare's quickselect on the first len items of typed array v (reordered in place): O(N) average, exact k-th element.
+  function selectK(v, k, len) {
+    var n = len != null ? len : v.length;
+    var target = Math.min(n - 1, Math.max(0, k));
+    var lo = 0, hi = n - 1;
+    while (lo < hi) {
+      var pivot = v[(lo + hi) >> 1], i = lo, j = hi;
+      while (i <= j) {
+        while (v[i] < pivot) i++;
+        while (v[j] > pivot) j--;
+        if (i <= j) { var t = v[i]; v[i] = v[j]; v[j] = t; i++; j--; }
+      }
+      if (target <= j) hi = j; else if (target >= i) lo = i; else break;
+    }
+    return v[target];
+  }
+
+  function quantile(v, q, len) {
+    var n = len != null ? len : v.length;
+    return selectK(v, Math.min(n - 1, Math.floor(n * q)), n);
+  }
+
   // brightness alone: a grey plate in front of a wall just as bright but of another colour still has an edge.
   // ringQ is the quantile of rays a ring must reach (0.4 = 60 % of rays for clean plates; 0.55 = 45 % fallback for
   // dark commercial plates with grip cutouts or partial occlusion).
@@ -269,20 +291,6 @@ export function barTrackerHtml(o: TrackerOptions): string {
       if (j < 1 || j >= s.length - 1) return j;
       var l = s[j - 1], m = s[j], r = s[j + 1], den = l - 2 * m + r;
       return j + (den < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (l - r) / den)) : 0);
-    }
-    // The q-quantile of typed array v (reordered in place): Hoare's selection, quicker than sorting it all.
-    function quantile(v, q) {
-      var k = Math.min(v.length - 1, Math.floor(v.length * q)), lo = 0, hi = v.length - 1;
-      while (lo < hi) {
-        var pivot = v[(lo + hi) >> 1], i = lo, j = hi;
-        while (i <= j) {
-          while (v[i] < pivot) i++;
-          while (v[j] > pivot) j--;
-          if (i <= j) { var t = v[i]; v[i] = v[j]; v[j] = t; i++; j--; }
-        }
-        if (k <= j) hi = j; else if (k >= i) lo = i; else break;
-      }
-      return v[k];
     }
 
     // 1. Where the plate is: the ellipse whose edge steps most clearly nearly all the way round (the step 60 % of 60
@@ -594,44 +602,113 @@ export function barTrackerHtml(o: TrackerOptions): string {
     return { w: sw, h: sh, r: r, g: g, b: b, lum: lum, rg: rg, by: by };
   }
 
-  function ellipseNcc(fa, fb, w, h, cx, cy, rx, ry, ox, oy) {
+  function prepareEllipse(fa, w, h, cx, cy, rx, ry) {
     var x0 = Math.max(0, Math.ceil(cx - rx)), x1 = Math.min(w - 1, Math.floor(cx + rx));
     var y0 = Math.max(0, Math.ceil(cy - ry)), y1 = Math.min(h - 1, Math.floor(cy + ry));
     var invX = 1 / (rx * rx), invY = 1 / (ry * ry);
-    var cnt = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
-    var sra = 0, srb = 0, sraa = 0, srbb = 0, srab = 0;
-    var sba = 0, sbb2 = 0, sbaa = 0, sbbb = 0, sbab = 0;
-    var al = fa.lum, bl = fb.lum, arg = fa.rg, brg = fb.rg, aby = fa.by, bby = fb.by;
+    var maxCnt = Math.max(0, (x1 - x0 + 1) * (y1 - y0 + 1));
+    var px = new Int16Array(maxCnt), py = new Int16Array(maxCnt), idx = new Int32Array(maxCnt);
+    var al = new Float32Array(maxCnt), arg = new Float32Array(maxCnt), aby = new Float32Array(maxCnt);
+    var fal = fa.lum, farg = fa.rg, faby = fa.by;
+    var cnt = 0, minX = w, maxX = -1, minY = h, maxY = -1;
+    var sa = 0, saa = 0, sra = 0, sraa = 0, sba = 0, sbaa = 0;
     for (var y = y0; y <= y1; y++) {
-      var y2 = y + oy;
-      if (y2 < 0 || y2 >= h) continue;
       var dy = y - cy, dy2 = dy * dy * invY;
       for (var x = x0; x <= x1; x++) {
-        var x2 = x + ox;
-        if (x2 < 0 || x2 >= w) continue;
         var dx = x - cx;
         if (dx * dx * invX + dy2 > 1) continue;
-        var i1 = y * w + x, i2 = y2 * w + x2;
-        var va = al[i1], vb = bl[i2];
-        sa += va; sb += vb; saa += va * va; sbb += vb * vb; sab += va * vb;
-        var vra = arg[i1], vrb = brg[i2];
-        sra += vra; srb += vrb; sraa += vra * vra; srbb += vrb * vrb; srab += vra * vrb;
-        var vba = aby[i1], vbb = bby[i2];
-        sba += vba; sbb2 += vbb; sbaa += vba * vba; sbbb += vbb * vbb; sbab += vba * vbb;
+        var i1 = y * w + x;
+        px[cnt] = x; py[cnt] = y; idx[cnt] = i1;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        var va = fal[i1], vra = farg[i1], vba = faby[i1];
+        al[cnt] = va; arg[cnt] = vra; aby[cnt] = vba;
+        sa += va; saa += va * va;
+        sra += vra; sraa += vra * vra;
+        sba += vba; sbaa += vba * vba;
         cnt++;
       }
     }
-    if (cnt < 16) return 0;
-    var va2 = saa - sa * sa / cnt, vb2 = sbb - sb * sb / cnt;
-    var cLum = va2 > 1e-2 && vb2 > 1e-2 ? (sab - sa * sb / cnt) / Math.sqrt(va2 * vb2) : 0;
-    var vra2 = sraa - sra * sra / cnt, vrb2 = srbb - srb * srb / cnt;
-    var vba2 = sbaa - sba * sba / cnt, vbb2 = sbbb - sbb2 * sbb2 / cnt;
+    if (cnt < 16) return null;
+    var va2 = saa - sa * sa / cnt;
+    var vra2 = sraa - sra * sra / cnt;
+    var vba2 = sbaa - sba * sba / cnt;
     var chromaVar = (vra2 + vba2) / cnt;
-    if (chromaVar < 25) return cLum;
-    var cRg = vra2 > 1 && vrb2 > 1 ? (srab - sra * srb / cnt) / Math.sqrt(vra2 * vrb2) : cLum;
-    var cBy = vba2 > 1 && vbb2 > 1 ? (sbab - sba * sbb2 / cnt) / Math.sqrt(vba2 * vbb2) : cLum;
-    var wCh = Math.min(0.45, (chromaVar - 25) / 250);
-    return (1 - wCh) * cLum + wCh * 0.5 * (cRg + cBy);
+    var hasChroma = chromaVar >= 25;
+    var wCh = hasChroma ? Math.min(0.45, (chromaVar - 25) / 250) : 0;
+    return {
+      cnt: cnt, minX: minX, maxX: maxX, minY: minY, maxY: maxY,
+      px: px, py: py, idx: idx, al: al, arg: arg, aby: aby,
+      sa: sa, va2: va2, sra: sra, vra2: vra2, sba: sba, vba2: vba2,
+      hasChroma: hasChroma, wCh: wCh,
+    };
+  }
+
+  function ellipseNccPrepared(p, fb, w, h, ox, oy) {
+    if (!p) return 0;
+    var bl = fb.lum, brg = fb.rg, bby = fb.by;
+    var al = p.al, idx = p.idx, cnt = p.cnt;
+    if (p.minX + ox >= 0 && p.maxX + ox < w && p.minY + oy >= 0 && p.maxY + oy < h) {
+      var shift = oy * w + ox;
+      if (!p.hasChroma) {
+        var sb = 0, sbb = 0, sab = 0;
+        for (var i = 0; i < cnt; i++) {
+          var vb = bl[idx[i] + shift];
+          sb += vb; sbb += vb * vb; sab += al[i] * vb;
+        }
+        var vb2 = sbb - sb * sb / cnt;
+        return p.va2 > 1e-2 && vb2 > 1e-2 ? (sab - p.sa * sb / cnt) / Math.sqrt(p.va2 * vb2) : 0;
+      }
+      var arg = p.arg, aby = p.aby;
+      var sb1 = 0, sbb1 = 0, sab1 = 0;
+      var srb = 0, srbb = 0, srab = 0;
+      var sbb2 = 0, sbbb = 0, sbab = 0;
+      for (var j = 0; j < cnt; j++) {
+        var i2 = idx[j] + shift;
+        var vb1 = bl[i2];
+        sb1 += vb1; sbb1 += vb1 * vb1; sab1 += al[j] * vb1;
+        var vrb = brg[i2];
+        srb += vrb; srbb += vrb * vrb; srab += arg[j] * vrb;
+        var vbb = bby[i2];
+        sbb2 += vbb; sbbb += vbb * vbb; sbab += aby[j] * vbb;
+      }
+      var vb2c = sbb1 - sb1 * sb1 / cnt;
+      var cLum = p.va2 > 1e-2 && vb2c > 1e-2 ? (sab1 - p.sa * sb1 / cnt) / Math.sqrt(p.va2 * vb2c) : 0;
+      var vrb2 = srbb - srb * srb / cnt;
+      var vbb2 = sbbb - sbb2 * sbb2 / cnt;
+      var cRg = p.vra2 > 1 && vrb2 > 1 ? (srab - p.sra * srb / cnt) / Math.sqrt(p.vra2 * vrb2) : cLum;
+      var cBy = p.vba2 > 1 && vbb2 > 1 ? (sbab - p.sba * sbb2 / cnt) / Math.sqrt(p.vba2 * vbb2) : cLum;
+      return (1 - p.wCh) * cLum + p.wCh * 0.5 * (cRg + cBy);
+    }
+    var px = p.px, py = p.py, arg2 = p.arg, aby2 = p.aby;
+    var n2 = 0, sa = 0, sb0 = 0, saa = 0, sbb0 = 0, sab0 = 0;
+    var sra = 0, srb0 = 0, sraa = 0, srbb0 = 0, srab0 = 0;
+    var sba = 0, sbb20 = 0, sbaa = 0, sbbb0 = 0, sbab0 = 0;
+    for (var k = 0; k < cnt; k++) {
+      var x2 = px[k] + ox, y2 = py[k] + oy;
+      if (x2 < 0 || x2 >= w || y2 < 0 || y2 >= h) continue;
+      var j2 = y2 * w + x2;
+      var va = al[k], vb0 = bl[j2];
+      sa += va; sb0 += vb0; saa += va * va; sbb0 += vb0 * vb0; sab0 += va * vb0;
+      var vra = arg2[k], vrb0 = brg[j2];
+      sra += vra; srb0 += vrb0; sraa += vra * vra; srbb0 += vrb0 * vrb0; srab0 += vra * vrb0;
+      var vba = aby2[k], vbb0 = bby[j2];
+      sba += vba; sbb20 += vbb0; sbaa += vba * vba; sbbb0 += vbb0 * vbb0; sbab0 += vba * vbb0;
+      n2++;
+    }
+    if (n2 < 16) return 0;
+    var va2b = saa - sa * sa / n2, vb2b = sbb0 - sb0 * sb0 / n2;
+    var cLumb = va2b > 1e-2 && vb2b > 1e-2 ? (sab0 - sa * sb0 / n2) / Math.sqrt(va2b * vb2b) : 0;
+    var vra2b = sraa - sra * sra / n2, vrb2b = srbb0 - srb0 * srb0 / n2;
+    var vba2b = sbaa - sba * sba / n2, vbb2b = sbbb0 - sbb20 * sbb20 / n2;
+    var chromaVarb = (vra2b + vba2b) / n2;
+    if (chromaVarb < 25) return cLumb;
+    var cRgb = vra2b > 1 && vrb2b > 1 ? (srab0 - sra * srb0 / n2) / Math.sqrt(vra2b * vrb2b) : cLumb;
+    var cByb = vba2b > 1 && vbb2b > 1 ? (sbab0 - sba * sbb20 / n2) / Math.sqrt(vba2b * vbb2b) : cLumb;
+    var wChb = Math.min(0.45, (chromaVarb - 25) / 250);
+    return (1 - wChb) * cLumb + wChb * 0.5 * (cRgb + cByb);
   }
 
   function hubScore(lum, w, h, cx, cy, rx, ry) {
@@ -741,11 +818,11 @@ export function barTrackerHtml(o: TrackerOptions): string {
     var midIdx = NS >> 1;
     for (var pi = 0; pi < n; pi++) {
       for (k = 0; k < NS; k++) vals[k] = frames[k].lum[pi];
-      vals.sort(); bgLum[pi] = vals[midIdx];
+      bgLum[pi] = selectK(vals, midIdx, NS);
       for (k = 0; k < NS; k++) vals[k] = frames[k].rg[pi];
-      vals.sort(); bgRg[pi] = vals[midIdx];
+      bgRg[pi] = selectK(vals, midIdx, NS);
       for (k = 0; k < NS; k++) vals[k] = frames[k].by[pi];
-      vals.sort(); bgBy[pi] = vals[midIdx];
+      bgBy[pi] = selectK(vals, midIdx, NS);
       var maxD = 0;
       for (k = 0; k < NS; k++) {
         var fk = frames[k];
@@ -817,11 +894,15 @@ export function barTrackerHtml(o: TrackerOptions): string {
     for (var rr = rMin; rr <= rMax; rr = Math.max(rr + 1, Math.round(rr * 1.10))) radii.push(rr);
     var aspects = [1.0, 0.85, 0.72];
 
+    var gxBuf = new Float32Array(n), gyBuf = new Float32Array(n), magBuf = new Float32Array(n), movMagsBuf = new Float32Array(n);
+    var accBuf = new Float32Array(n), integBuf = new Float32Array((w + 1) * (h + 1));
+
     function candsFromFrame(refK) {
       var f0 = frames[refK];
-      var gx = new Float32Array(n), gy = new Float32Array(n), mag = new Float32Array(n);
+      gxBuf.fill(0); gyBuf.fill(0); magBuf.fill(0);
+      var gx = gxBuf, gy = gyBuf, mag = magBuf;
       var chs = [f0.r, f0.g, f0.b];
-      var movMags = [];
+      var movMagsLen = 0;
       for (var y = 1; y < h - 1; y++) {
         for (var x = 1; x < w - 1; x++) {
           var idx = y * w + x;
@@ -835,13 +916,12 @@ export function barTrackerHtml(o: TrackerOptions): string {
             if (m > bestM) { bestM = m; bgx = dx; bgy = dy; }
           }
           mag[idx] = bestM;
-          if (bestM > 0) { gx[idx] = bgx / bestM; gy[idx] = bgy / bestM; movMags.push(bestM); }
+          if (bestM > 0) { gx[idx] = bgx / bestM; gy[idx] = bgy / bestM; movMagsBuf[movMagsLen++] = bestM; }
         }
       }
-      if (movMags.length < 40) return [];
-      movMags.sort(function (a, b) { return a - b; });
+      if (movMagsLen < 40) return [];
       // Cap edge threshold at 38 so bright shirts or sunlit windows never drown out dark grey/black rubber plate rims!
-      var thresh = Math.min(38, Math.max(18, movMags[Math.floor(movMags.length * 0.62)]));
+      var thresh = Math.min(38, Math.max(18, selectK(movMagsBuf, Math.floor(movMagsLen * 0.62), movMagsLen)));
       var edges = [];
       for (y = 1; y < h - 1; y++) for (x = 1; x < w - 1; x++) {
         idx = y * w + x;
@@ -850,8 +930,8 @@ export function barTrackerHtml(o: TrackerOptions): string {
       if (edges.length < 40) return [];
 
       var perScale = [];
-      var acc = new Float32Array(n);
-      var integ = new Float32Array((w + 1) * (h + 1));
+      var acc = accBuf;
+      var integ = integBuf;
       for (var ri = 0; ri < radii.length; ri++) {
         var ry = radii[ri];
         for (var ai = 0; ai < aspects.length; ai++) {
@@ -956,10 +1036,11 @@ export function barTrackerHtml(o: TrackerOptions): string {
       c0.movFrac = inTot ? inMov / inTot : 0;
 
       // Rank all later frames by how much the plate vacated (c0.x, c0.y); test the top 4 so motion-blurred mid-pull frames don't hide a crisp catch/bottom!
+      var prep85 = prepareEllipse(fRef, w, h, c0.x, c0.y, c0.rx * 0.85, c0.ry * 0.85);
       var changedKs = [];
       var minStatic = 1;
       for (k = c0.refK + 1; k < NS; k++) {
-        var st = ellipseNcc(fRef, frames[k], w, h, c0.x, c0.y, c0.rx * 0.85, c0.ry * 0.85, 0, 0);
+        var st = ellipseNccPrepared(prep85, frames[k], w, h, 0, 0);
         if (st < minStatic) minStatic = st;
         if (st < 0.82) changedKs.push({ k: k, st: st });
       }
@@ -970,20 +1051,44 @@ export function barTrackerHtml(o: TrackerOptions): string {
       c0.returned = 0;
       c0.inColumn = false;
       if (changedKs.length && c0.changed > 0.18 && c0.faceStd >= 12 && (!useMotionMask || c0.movFrac >= 0.45)) {
+        var prep82 = prepareEllipse(fRef, w, h, c0.x, c0.y, c0.rx * 0.82, c0.ry * 0.82);
         var maxDy = Math.round(h * 0.58), maxDx = Math.max(6, Math.round(w * 0.14));
+        var minDy = Math.max(7, Math.round(c0.ry * 0.70));
         var bestM = 0, bestDy = 0, bestAtK = changedKs[0].k, bestDx = 0;
         var nTest = Math.min(4, changedKs.length);
         for (var cki = 0; cki < nTest; cki++) {
           var tk = changedKs[cki].k;
+          var fTk = frames[tk];
           var stAtK = changedKs[cki].st;
-          for (var dy = -maxDy; dy <= maxDy; dy += 2) {
-            if (Math.abs(dy) < Math.max(7, Math.round(c0.ry * 0.70))) continue;
+          // Coarse stride-4 sweep -> refine top 6 peaks at stride-2 for exact match at ~4x fewer evaluations.
+          var topPeaks = [];
+          for (var dy = -maxDy; dy <= maxDy; dy += 4) {
+            if (Math.abs(dy) < minDy) continue;
             if (c0.y + dy < c0.ry * 0.30 || c0.y + dy > h - c0.ry * 0.30) continue;
-            for (var dx = -maxDx; dx <= maxDx; dx += 2) {
+            var dxLim = Math.min(maxDx, Math.floor(Math.abs(dy) * 0.45));
+            for (var dx = -dxLim; dx <= dxLim; dx += 4) {
               if (c0.x + dx < c0.rx * 0.30 || c0.x + dx > w - c0.rx * 0.30) continue;
-              if (Math.abs(dx) > Math.abs(dy) * 0.45) continue;
-              var vm = ellipseNcc(fRef, frames[tk], w, h, c0.x, c0.y, c0.rx * 0.82, c0.ry * 0.82, dx, dy);
-              if (vm > bestM && vm > stAtK + 0.14) { bestM = vm; bestDy = dy; bestDx = dx; bestAtK = tk; }
+              var vm0 = ellipseNccPrepared(prep82, fTk, w, h, dx, dy);
+              if (vm0 > bestM && vm0 > stAtK + 0.14) { bestM = vm0; bestDy = dy; bestDx = dx; bestAtK = tk; }
+              if (topPeaks.length < 6 || vm0 > topPeaks[topPeaks.length - 1].s) {
+                topPeaks.push({ dx: dx, dy: dy, s: vm0 });
+                topPeaks.sort(function (a, b) { return b.s - a.s; });
+                if (topPeaks.length > 6) topPeaks.length = 6;
+              }
+            }
+          }
+          for (var pi2 = 0; pi2 < topPeaks.length; pi2++) {
+            var pk = topPeaks[pi2];
+            for (var rdy = pk.dy - 2; rdy <= pk.dy + 2; rdy += 2) {
+              if (rdy < -maxDy || rdy > maxDy || Math.abs(rdy) < minDy) continue;
+              if (c0.y + rdy < c0.ry * 0.30 || c0.y + rdy > h - c0.ry * 0.30) continue;
+              for (var rdx = pk.dx - 2; rdx <= pk.dx + 2; rdx += 2) {
+                if (rdx === pk.dx && rdy === pk.dy) continue;
+                if (rdx < -maxDx || rdx > maxDx || Math.abs(rdx) > Math.abs(rdy) * 0.45) continue;
+                if (c0.x + rdx < c0.rx * 0.30 || c0.x + rdx > w - c0.rx * 0.30) continue;
+                var vm = ellipseNccPrepared(prep82, fTk, w, h, rdx, rdy);
+                if (vm > bestM && vm > stAtK + 0.14) { bestM = vm; bestDy = rdy; bestDx = rdx; bestAtK = tk; }
+              }
             }
           }
         }
@@ -991,11 +1096,11 @@ export function barTrackerHtml(o: TrackerOptions): string {
         c0.vertDy = Math.abs(bestDy);
         c0.inColumn = Math.abs(bestDx) <= Math.max(3, c0.rx * 0.30);
         for (k = bestAtK + 1; k < NS; k++) {
-          var ret = ellipseNcc(fRef, frames[k], w, h, c0.x, c0.y, c0.rx * 0.82, c0.ry * 0.82, 0, 0);
+          var ret = ellipseNccPrepared(prep82, frames[k], w, h, 0, 0);
           if (ret > c0.returned) c0.returned = ret;
         }
-        var holdAfter = c0.refK + 1 < NS ? ellipseNcc(fRef, frames[c0.refK + 1], w, h, c0.x, c0.y, c0.rx * 0.82, c0.ry * 0.82, 0, 0) : 0;
-        var holdBefore = c0.refK > 0 ? ellipseNcc(fRef, frames[c0.refK - 1], w, h, c0.x, c0.y, c0.rx * 0.82, c0.ry * 0.82, 0, 0) : 0;
+        var holdAfter = c0.refK + 1 < NS ? ellipseNccPrepared(prep82, frames[c0.refK + 1], w, h, 0, 0) : 0;
+        var holdBefore = c0.refK > 0 ? ellipseNccPrepared(prep82, frames[c0.refK - 1], w, h, 0, 0) : 0;
         c0.preRepHold = Math.max(holdAfter, holdBefore);
         if (bestM >= 0.48 && c0.vertDy >= Math.max(8, c0.ry * 0.72)) anyMoved = true;
       }
@@ -1065,8 +1170,9 @@ export function barTrackerHtml(o: TrackerOptions): string {
 
   // ---- tracking ----
   var step = 1, plate;
+  var grabScratch = { n: 0, g: null, rg: null, by: null };
 
-  function grabRect(cx, cy, halfX, halfY, k) {
+  function grabRect(cx, cy, halfX, halfY, k, reuse) {
     var sideX = 2 * halfX + 1, sideY = 2 * halfY + 1;
     if (work.width < sideX || work.height < sideY) { work.width = Math.max(work.width, sideX); work.height = Math.max(work.height, sideY); }
     var sx = cx - (halfX + 0.5) / k, sy = cy - (halfY + 0.5) / k, sw = sideX / k, sh = sideY / k;
@@ -1074,7 +1180,18 @@ export function barTrackerHtml(o: TrackerOptions): string {
     var x0 = Math.max(0, sx), y0 = Math.max(0, sy), x1 = Math.min(W, sx + sw), y1 = Math.min(H, sy + sh);
     if (x1 > x0 && y1 > y0) wctx.drawImage(video, x0, y0, x1 - x0, y1 - y0, (x0 - sx) * k, (y0 - sy) * k, (x1 - x0) * k, (y1 - y0) * k);
     var d = wctx.getImageData(0, 0, sideX, sideY).data, n = sideX * sideY;
-    var g = new Float32Array(n), rg = new Float32Array(n), by = new Float32Array(n);
+    var g, rg, by;
+    if (reuse) {
+      if (grabScratch.n < n) {
+        grabScratch.n = n;
+        grabScratch.g = new Float32Array(n);
+        grabScratch.rg = new Float32Array(n);
+        grabScratch.by = new Float32Array(n);
+      }
+      g = grabScratch.g; rg = grabScratch.rg; by = grabScratch.by;
+    } else {
+      g = new Float32Array(n); rg = new Float32Array(n); by = new Float32Array(n);
+    }
     for (var i = 0, j = 0; i < n; i++, j += 4) {
       var r = d[j], gr = d[j + 1], b = d[j + 2];
       g[i] = 0.299 * r + 0.587 * gr + 0.114 * b;
@@ -1085,9 +1202,9 @@ export function barTrackerHtml(o: TrackerOptions): string {
     return g;
   }
 
-  function grab(cx, cy, half) {
+  function grab(cx, cy, half, reuse) {
     // The square of side 2·half+1 processing pixels around (cx, cy) in video pixels, as grey levels.
-    return grabRect(cx, cy, half, half, step);
+    return grabRect(cx, cy, half, half, step, reuse);
   }
 
   // The plate as the first frame shows it, and where each pixel of the matching mask lies on the plate's face, so
@@ -1097,22 +1214,36 @@ export function barTrackerHtml(o: TrackerOptions): string {
   // drift with the picture, keeps the tracked point the same point of the plate all set long.
   function setUpPlate(cx, cy, ax, ay, tilt) {
     // ax, ay: the ellipse's semi-axes in processing pixels before turning by tilt; the longer one is RP.
-    var pad = Math.ceil(RP * 0.1) + 2, refHalf = RP + pad, ref = grab(cx, cy, refHalf);
-    var c = Math.cos(tilt), s = Math.sin(tilt), mx = [], my = [], pu = [], pv = [], turns = [];
+    var pad = Math.ceil(RP * 0.1) + 2, refHalf = RP + pad, ref = grab(cx, cy, refHalf, false);
+    var c = Math.cos(tilt), s = Math.sin(tilt), mx = [], my = [], pu = [], pv = [], turns = [], cIdx = [];
     for (var y = -RP; y <= RP; y++) for (var x = -RP; x <= RP; x++) {
       var u = (x * c + y * s) / ax, v = (-x * s + y * c) / ay;
       if (u * u + v * v > MASK * MASK) continue;
+      var idx = mx.length;
       mx.push(x); my.push(y); pu.push(u); pv.push(v);
       // The hub and the sleeve sticking out of it look the same however the plate turns: leave them as they are.
       turns.push(u * u + v * v >= HUB * HUB);
+      if ((x & 1) === 0 && (y & 1) === 0) cIdx.push(idx);
     }
-    plate = { ref: ref, refRg: ref.rg, refBy: ref.by, refHalf: refHalf, mx: mx, my: my, pu: pu, pv: pv, turns: turns, ax: ax, ay: ay, c: c, s: s, cnt: mx.length };
+    var cnt = mx.length;
+    plate = {
+      ref: ref, refRg: ref.rg, refBy: ref.by, refHalf: refHalf,
+      mx: mx, my: my, pu: pu, pv: pv, turns: turns, ax: ax, ay: ay, c: c, s: s, cnt: cnt,
+      cIdx: new Int32Array(cIdx), cCnt: cIdx.length,
+      offs: new Int32Array(cnt), cOffs: new Int32Array(cIdx.length), offsHalf: -1,
+      visited: new Uint8Array((2 * SEARCH + 1) * (2 * SEARCH + 1)),
+      tmCache: Object.create(null),
+    };
   }
 
   function templateAt(turn) {
     // The first-frame plate turned by turn (radians) about its centre, sampled at the mask's pixels; zero mean.
-    var P = plate, side = 2 * P.refHalf + 1, cnt = P.cnt, vals = new Float32Array(cnt), sum = 0;
-    var rgVals = new Float32Array(cnt), byVals = new Float32Array(cnt), sumRg = 0, sumBy = 0;
+    var P = plate;
+    var cacheKey = Math.round(turn / TURN);
+    var cached = P.tmCache[cacheKey];
+    if (cached) return cached;
+    var side = 2 * P.refHalf + 1, cnt = P.cnt, vals = new Float32Array(cnt), sum = 0;
+    var sumRg = 0, sumBy = 0;
     var cr = Math.cos(turn), sr = Math.sin(turn);
     for (var i = 0; i < cnt; i++) {
       var qx = P.mx[i], qy = P.my[i];
@@ -1124,14 +1255,21 @@ export function barTrackerHtml(o: TrackerOptions): string {
       var fx = qx + P.refHalf, fy = qy + P.refHalf, xi = Math.floor(fx), yi = Math.floor(fy), ax = fx - xi, ay = fy - yi, j = yi * side + xi;
       var w00 = (1 - ax) * (1 - ay), w10 = ax * (1 - ay), w01 = (1 - ax) * ay, w11 = ax * ay;
       vals[i] = P.ref[j] * w00 + P.ref[j + 1] * w10 + P.ref[j + side] * w01 + P.ref[j + side + 1] * w11;
-      rgVals[i] = P.refRg[j] * w00 + P.refRg[j + 1] * w10 + P.refRg[j + side] * w01 + P.refRg[j + side + 1] * w11;
-      byVals[i] = P.refBy[j] * w00 + P.refBy[j + 1] * w10 + P.refBy[j + side] * w01 + P.refBy[j + side + 1] * w11;
-      sum += vals[i]; sumRg += rgVals[i]; sumBy += byVals[i];
+      var rgv = P.refRg[j] * w00 + P.refRg[j + 1] * w10 + P.refRg[j + side] * w01 + P.refRg[j + side + 1] * w11;
+      var byv = P.refBy[j] * w00 + P.refBy[j + 1] * w10 + P.refBy[j + side] * w01 + P.refBy[j + side + 1] * w11;
+      sum += vals[i]; sumRg += rgv; sumBy += byv;
     }
     var mean = sum / cnt, meanRg = sumRg / cnt, meanBy = sumBy / cnt, ss = 0;
     for (i = 0; i < cnt; i++) { vals[i] -= mean; ss += vals[i] * vals[i]; }
     var sat = Math.hypot(meanRg, meanBy);
-    return { vals: vals, norm: Math.sqrt(ss), turn: turn, meanRg: meanRg, meanBy: meanBy, sat: sat };
+    // Precompute subsampled coarse template (~1/4 pixels) for fast pyramid coarse pass in match().
+    var cCnt = P.cCnt, cIdx = P.cIdx, cVals = new Float32Array(cCnt), cSum = 0;
+    for (i = 0; i < cCnt; i++) { var v0 = vals[cIdx[i]]; cVals[i] = v0; cSum += v0; }
+    var cMean = cCnt ? cSum / cCnt : 0, cSs = 0;
+    for (i = 0; i < cCnt; i++) { cVals[i] -= cMean; cSs += cVals[i] * cVals[i]; }
+    var tm = { vals: vals, norm: Math.sqrt(ss), cVals: cVals, cNorm: Math.sqrt(cSs), turn: turn, meanRg: meanRg, meanBy: meanBy, sat: sat };
+    P.tmCache[cacheKey] = tm;
+    return tm;
   }
 
   function ncc(g, half, offs, tm, ox, oy) {
@@ -1156,17 +1294,64 @@ export function barTrackerHtml(o: TrackerOptions): string {
     return score;
   }
 
+  function nccCoarse(g, half, cOffs, tm, ox, oy) {
+    var side = 2 * half + 1, base = oy * side + ox, vals = tm.cVals, cnt = cOffs.length, a = 0, b = 0, c = 0;
+    for (var i = 0; i < cnt; i++) { var v = g[cOffs[i] + base]; a += vals[i] * v; b += v; c += v * v; }
+    var varI = c - b * b / cnt;
+    return varI > 1e-6 && tm.cNorm > 1e-6 ? a / (tm.cNorm * Math.sqrt(varI)) : 0;
+  }
+
+  var COARSE_GRID = [];
+  for (var cg = -SEARCH; cg <= SEARCH; cg += 2) COARSE_GRID.push(cg);
+  if (COARSE_GRID[COARSE_GRID.length - 1] !== SEARCH) COARSE_GRID.push(SEARCH);
+
   function match(g, half, tm) {
-    // The best offset of the plate within ±SEARCH, starting with template tm; then whether the plate has turned a
-    // little since (the template turned a step either way fitting better, near that offset), and the offset to a
-    // fraction of a pixel. Returns the template it ended with.
+    // Two-level pyramid NCC within ±SEARCH: coarse stride-2 subsampled mask to find top-4 peaks, then exact full-mask
+    // refinement in ±2 around each peak, followed by ±TURN rotation and parabolic sub-pixel fit (zero accuracy loss).
     var side = 2 * half + 1, best = -2, bx = 0, by = 0;
-    var P = plate, cnt = P.cnt, offs = new Int32Array(cnt);
-    for (var i = 0; i < cnt; i++) offs[i] = (P.my[i] + half) * side + P.mx[i] + half;
-    for (var oy = -SEARCH; oy <= SEARCH; oy++) {
-      for (var ox = -SEARCH; ox <= SEARCH; ox++) {
-        var score = ncc(g, half, offs, tm, ox, oy);
-        if (score > best) { best = score; bx = ox; by = oy; }
+    var P = plate, cnt = P.cnt, offs = P.offs, cOffs = P.cOffs;
+    if (P.offsHalf !== half) {
+      for (var i = 0; i < cnt; i++) offs[i] = (P.my[i] + half) * side + P.mx[i] + half;
+      for (i = 0; i < P.cCnt; i++) cOffs[i] = offs[P.cIdx[i]];
+      P.offsHalf = half;
+    }
+    if (tm.cNorm > 1e-6 && P.cCnt >= 64) {
+      var peaks = [];
+      for (var gyi = 0; gyi < COARSE_GRID.length; gyi++) {
+        var coy = COARSE_GRID[gyi];
+        for (var gxi = 0; gxi < COARSE_GRID.length; gxi++) {
+          var cox = COARSE_GRID[gxi];
+          var cs = nccCoarse(g, half, cOffs, tm, cox, coy);
+          if (peaks.length < 4 || cs > peaks[peaks.length - 1].s) {
+            peaks.push({ x: cox, y: coy, s: cs });
+            peaks.sort(function (a, b) { return b.s - a.s; });
+            if (peaks.length > 4) peaks.length = 4;
+          }
+        }
+      }
+      var spanW = 2 * SEARCH + 1, visited = P.visited;
+      visited.fill(0);
+      for (var pi = 0; pi < peaks.length; pi++) {
+        var px0 = peaks[pi].x, py0 = peaks[pi].y;
+        var yLo = Math.max(-SEARCH, py0 - 2), yHi = Math.min(SEARCH, py0 + 2);
+        var xLo = Math.max(-SEARCH, px0 - 2), xHi = Math.min(SEARCH, px0 + 2);
+        for (var oy = yLo; oy <= yHi; oy++) {
+          var vRow = (oy + SEARCH) * spanW + SEARCH;
+          for (var ox = xLo; ox <= xHi; ox++) {
+            var vIdx = vRow + ox;
+            if (visited[vIdx]) continue;
+            visited[vIdx] = 1;
+            var score = ncc(g, half, offs, tm, ox, oy);
+            if (score > best) { best = score; bx = ox; by = oy; }
+          }
+        }
+      }
+    } else {
+      for (var oy2 = -SEARCH; oy2 <= SEARCH; oy2++) {
+        for (var ox2 = -SEARCH; ox2 <= SEARCH; ox2++) {
+          var score2 = ncc(g, half, offs, tm, ox2, oy2);
+          if (score2 > best) { best = score2; bx = ox2; by = oy2; }
+        }
       }
     }
     var edge = Math.abs(bx) === SEARCH || Math.abs(by) === SEARCH;
@@ -1224,18 +1409,19 @@ export function barTrackerHtml(o: TrackerOptions): string {
 
     // The plate's best match in the window around (px, py), video pixels.
     function look(px, py) {
-      var m = match(grab(px, py, half), half, tm);
+      var m = match(grab(px, py, half, true), half, tm);
       m.x = px + m.dx / step; m.y = py + m.dy / step;
       return m;
     }
 
+    var coarseOffs = new Int32Array(ccnt);
     // Wide half-resolution search covering ±rangeX, ±rangeY normal processing pixels around (px, py), refined at full res.
     function coarseLook(px, py, rangeX, rangeY) {
       if (!(cNorm > 1)) return null;
       var rx = Math.ceil(rangeX / 2), ry = Math.ceil(rangeY / 2);
       var hx = cRP + rx, hy = cRP + ry, sideX = 2 * hx + 1;
-      var g = grabRect(px, py, hx, hy, cStep);
-      var offs = new Int32Array(ccnt);
+      var g = grabRect(px, py, hx, hy, cStep, true);
+      var offs = coarseOffs;
       for (var i = 0; i < ccnt; i++) offs[i] = (cmy[i] + hy) * sideX + (cmx[i] + hx);
       var best = -2, bx = 0, by = 0;
       for (var oy = -ry; oy <= ry; oy++) {

@@ -22,6 +22,7 @@
  * and for joint angles from the published agreement of markerless pose with marker-based capture
  * (Aleksic et al. 2024, Sensors 24:6624: knee RMSE about 7°, hip 8°).
  */
+import { arrayMax, arrayMin } from './array';
 import { lowPass } from './barPath';
 import { G } from './jump';
 import { centreOfMass, distanceToBody, jointAngle, LM, mid, SIDE, type Pose, type Pt, type Side } from './pose';
@@ -286,26 +287,33 @@ const unit = (a: Pt): Pt => {
   return n ? { x: a.x / n, y: a.y / n } : { x: 0, y: -1 };
 };
 
+export type PolyFit = { c: number[]; sd: number; se: number[]; cov: number[][] };
+
 /**
  * Least-squares polynomial (degree 1 or 2) through (t, y): coefficients from the constant up, the residual SD, the
- * coefficients' SEs and covariance.
+ * coefficients' SEs and covariance. Returns null when underdetermined or singular.
  */
-export function polyFit(ts: number[], ys: number[], degree: 1 | 2): { c: number[]; sd: number; se: number[]; cov: number[][] } {
+export function polyFit(ts: number[], ys: number[], degree: 1 | 2): PolyFit | null {
   const n = ts.length;
   const k = degree + 1;
-  if (n <= k) throw new Error(`polyFit needs more than ${k} points, got ${n}`);
+  if (n <= k || ys.length !== n) return null;
   // Normal equations, solved by Gauss–Jordan: k is 2 or 3, so this is exact enough.
   const A = Array.from({ length: k }, () => new Array<number>(k).fill(0));
   const b = new Array<number>(k).fill(0);
   for (let i = 0; i < n; i++) {
-    const p = [1, ts[i], ts[i] * ts[i]];
+    const ti = ts[i];
+    const yi = ys[i];
+    if (!Number.isFinite(ti) || !Number.isFinite(yi)) return null;
+    const p = [1, ti, ti * ti];
     for (let r = 0; r < k; r++) {
-      b[r] += p[r] * ys[i];
+      b[r] += p[r] * yi;
       for (let c = 0; c < k; c++) A[r][c] += p[r] * p[c];
     }
   }
   const inv = invert(A);
+  if (!inv) return null;
   const c = inv.map((row) => row.reduce((s, v, j) => s + v * b[j], 0));
+  if (!c.every(Number.isFinite)) return null;
   let ss = 0;
   for (let i = 0; i < n; i++) {
     const f = c[0] + c[1] * ts[i] + (degree === 2 ? c[2] * ts[i] * ts[i] : 0);
@@ -315,7 +323,7 @@ export function polyFit(ts: number[], ys: number[], degree: 1 | 2): { c: number[
   return { c, sd, se: inv.map((row, i) => sd * sqrt(max(0, row[i]))), cov: inv.map((row) => row.map((v) => v * sd * sd)) };
 }
 
-function invert(m: number[][]): number[][] {
+function invert(m: number[][]): number[][] | null {
   const n = m.length;
   const a = m.map((row, i) => [...row, ...Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))]);
   for (let c = 0; c < n; c++) {
@@ -323,7 +331,7 @@ function invert(m: number[][]): number[][] {
     for (let r = c + 1; r < n; r++) if (abs(a[r][c]) > abs(a[p][c])) p = r;
     [a[c], a[p]] = [a[p], a[c]];
     const d = a[c][c];
-    if (abs(d) < 1e-12 * max(1, abs(m[c][c]))) throw new Error('singular fit');
+    if (!Number.isFinite(d) || abs(d) < 1e-12 * max(1, abs(m[c][c]))) return null;
     for (let j = 0; j < 2 * n; j++) a[c][j] /= d;
     for (let r = 0; r < n; r++) {
       if (r === c) continue;
@@ -451,8 +459,18 @@ export function pickAthlete(frames: PoseFrame[], target?: Pt | null): (Pose | nu
       for (const [fi, pi] of tr.picks) d = min(d, distanceToBody(frames[fi].poses[pi], target));
       return -d;
     }
-    const hs = [...tr.picks].map(([fi, pi]) => hipOf(fi, pi));
-    const travel = hypot(max(...hs.map((p) => p.x)) - min(...hs.map((p) => p.x)), max(...hs.map((p) => p.y)) - min(...hs.map((p) => p.y)));
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const [fi, pi] of tr.picks) {
+      const p = hipOf(fi, pi);
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    const travel = hypot(maxX - minX, maxY - minY);
     return travel + 0.01 * tr.picks.size;
   };
   const chosen = tracks.reduce((a, b) => (score(b) > score(a) ? b : a));
@@ -585,15 +603,15 @@ const FLOOR_TOL_M = 0.025;
 /** Shortest contact (s): shorter "contacts" are a swinging foot passing low. */
 const MIN_CONTACT_S = 0.04;
 
-/** A heel or toe: its raw path, its smoothed height, and whether it stands still. */
-type PointTrace = Track2 & { sy: number[]; still: boolean[] };
+/** A heel or toe: its raw path, its smoothed position, and whether it stands still. */
+type PointTrace = Track2 & { sx: number[]; sy: number[]; still: boolean[] };
 type FootTrace = { heel: PointTrace; toe: PointTrace };
 
 function footTraces(s: Series, fps: number, scale: number): Record<Side, FootTrace> {
   const trace = (pt: Track2): PointTrace => {
     const sx = smoothSeries(pt.x, fps, STILL_CUTOFF_HZ);
     const sy = smoothSeries(pt.y, fps, STILL_CUTOFF_HZ);
-    return { ...pt, sy, still: speeds(sx, sy, fps).map((v) => !Number.isNaN(v) && v * scale < STILL_MS) };
+    return { ...pt, sx, sy, still: speeds(sx, sy, fps).map((v) => !Number.isNaN(v) && v * scale < STILL_MS) };
   };
   return {
     left: { heel: trace(s.feet.left.heel), toe: trace(s.feet.left.toe) },
@@ -610,21 +628,313 @@ function footTraces(s: Series, fps: number, scale: number): Record<Side, FootTra
 /** `hidden`: the slope (rad) the fit can't see, across the band of still heels and toes over the run-up (`fitFloor`). */
 type Floor = { c1: number; level: (x: number, side: Side) => number; on: number; hidden: number };
 
-/** Where the heels and toes stood still. */
-function stillPoints(traces: Record<Side, FootTrace>, sides: Side[]): { X: number[]; Y: number[] } {
-  const X: number[] = [];
-  const Y: number[] = [];
-  for (const side of sides) {
-    for (const pt of [traces[side].heel, traces[side].toe]) {
-      pt.still.forEach((st, i) => {
-        if (st && !Number.isNaN(pt.sy[i]) && !Number.isNaN(pt.x[i])) {
-          X.push(pt.x[i]);
-          Y.push(pt.sy[i]);
-        }
-      });
+type StillSet = { X: number[]; Y: number[] };
+type StillRaw = { rx: number[]; ry: number[]; sx: number[]; sy: number[] };
+
+/** Where the heels and toes stood still (raw x/y and smoothed sx/sy so releveling can rotate still points directly). */
+function stillRawPoints(traces: Record<Side, FootTrace>, side: Side): StillRaw {
+  const rx: number[] = [];
+  const ry: number[] = [];
+  const sx: number[] = [];
+  const sy: number[] = [];
+  for (const pt of [traces[side].heel, traces[side].toe]) {
+    const { still, x, y, sx: psx, sy: psy } = pt;
+    for (let i = 0; i < still.length; i++) {
+      if (still[i] && !Number.isNaN(psy[i]) && !Number.isNaN(x[i])) {
+        rx.push(x[i]);
+        ry.push(y[i]);
+        sx.push(psx[i]);
+        sy.push(psy[i]);
+      }
     }
   }
-  return { X, Y };
+  return { rx, ry, sx, sy };
+}
+
+/** First index in sorted `xs` with `xs[i] >= target`. */
+function lowerBoundF64(xs: Float64Array, target: number): number {
+  let lo = 0;
+  let hi = xs.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (xs[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** First index in sorted `xs` with `xs[i] > target`. */
+function upperBoundF64(xs: Float64Array, target: number): number {
+  let lo = 0;
+  let hi = xs.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (xs[mid] <= target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** In-place Hoare quickselect on `arr[0..len-1]`, leaving the `k`-th smallest at `arr[k]` and all larger elements to its right. */
+function quickselect(arr: Float64Array, len: number, k: number): number {
+  let lo = 0;
+  let hi = len - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    // Median-of-three pivot avoids worst-case quadratic behavior on sorted or nearly sorted slices.
+    let a = arr[lo];
+    let b = arr[mid];
+    let c = arr[hi];
+    if (a > b) {
+      arr[lo] = b;
+      arr[mid] = a;
+      const t = a;
+      a = b;
+      b = t;
+    }
+    if (b > c) {
+      arr[mid] = c;
+      arr[hi] = b;
+      b = c;
+      if (a > b) {
+        arr[lo] = b;
+        arr[mid] = a;
+      }
+    }
+    const pivot = arr[mid];
+    let i = lo;
+    let j = hi;
+    while (i <= j) {
+      while (arr[i] < pivot) i++;
+      while (arr[j] > pivot) j--;
+      if (i <= j) {
+        const tmp = arr[i];
+        arr[i] = arr[j];
+        arr[j] = tmp;
+        i++;
+        j--;
+      }
+    }
+    if (j < k) lo = i;
+    if (k < i) hi = j;
+  }
+  return arr[k];
+}
+
+/** Exact linear-interpolated `q`-quantile of `src[lo..hi-1]` using a reused scratch buffer. */
+function quantileSlice(src: Float64Array, lo: number, hi: number, q: number, scratch: Float64Array): number {
+  const len = hi - lo;
+  for (let i = 0; i < len; i++) scratch[i] = src[lo + i];
+  const pos = (len - 1) * q;
+  const k0 = Math.floor(pos);
+  const v0 = quickselect(scratch, len, k0);
+  const frac = pos - k0;
+  if (frac === 0 || k0 + 1 >= len) return v0;
+  let v1 = scratch[k0 + 1];
+  for (let i = k0 + 2; i < len; i++) if (scratch[i] < v1) v1 = scratch[i];
+  return v0 + (v1 - v0) * frac;
+}
+
+/** Fenwick tree over ranks `1..m` for O(log m) sliding-window order statistics. */
+function makeBit(m: number, valByRank: Float64Array) {
+  const tree = new Int32Array(m + 1);
+  let topBit = 1;
+  while ((topBit << 1) <= m) topBit <<= 1;
+  const add = (rank: number, delta: number) => {
+    for (let i = rank; i <= m; i += i & -i) tree[i] += delta;
+  };
+  const kth = (target: number): number => {
+    let idx = 0;
+    let acc = 0;
+    for (let step = topBit; step > 0; step >>= 1) {
+      const next = idx + step;
+      if (next <= m && acc + tree[next] < target) {
+        idx = next;
+        acc += tree[next];
+      }
+    }
+    return valByRank[idx + 1];
+  };
+  const q30 = (len: number): number => {
+    const pos = (len - 1) * 0.3;
+    const k0 = Math.floor(pos);
+    const v0 = kth(k0 + 1);
+    const frac = pos - k0;
+    if (frac === 0 || k0 + 1 >= len) return v0;
+    const v1 = kth(k0 + 2);
+    return v0 + (v1 - v0) * frac;
+  };
+  return { add, q30 };
+}
+
+type PreparedSide = {
+  m: number;
+  sx: Float64Array;
+  sv: Float64Array;
+  allQ30: number | null;
+  scratch: Float64Array;
+  cacheLo: number;
+  cacheHi: number;
+  cacheVal: number;
+};
+
+/**
+ * A robust floor from already-extracted still points per side. Mathematically identical to `fitFloor`, using
+ * pre-filtered sorted arrays + Fenwick-tree sliding windows for `on` (O(M log M)) and binary search + Quickselect
+ * with window caching for `level(x, side)`.
+ */
+function fitFloorFromStill(own: Record<Side, StillSet>, nearPx: number, offPx: number): Floor | null {
+  const totalBoth = own.left.X.length + own.right.X.length;
+  if (totalBoth < 6) return null;
+  const bothX = new Array<number>(totalBoth);
+  const bothY = new Array<number>(totalBoth);
+  let bi = 0;
+  for (const side of ['left', 'right'] as const) {
+    const xs = own[side].X;
+    const ys = own[side].Y;
+    for (let i = 0; i < xs.length; i++) {
+      bothX[bi] = xs[i];
+      bothY[bi] = ys[i];
+      bi++;
+    }
+  }
+  const cut = quantile(bothY, 0.6);
+  let X: number[] = [];
+  let Y: number[] = [];
+  for (let i = 0; i < totalBoth; i++) {
+    if (bothY[i] <= cut) {
+      X.push(bothX[i]);
+      Y.push(bothY[i]);
+    }
+  }
+  let c0 = median(Y);
+  let c1 = 0;
+  for (let it = 0; it < 3 && X.length > 4; it++) {
+    if (arrayMax(X) - arrayMin(X) > 1) {
+      const pf = polyFit(X, Y, 1);
+      if (pf) [c0, c1] = pf.c;
+    }
+    const res = new Array<number>(X.length);
+    const absRes = new Array<number>(X.length);
+    for (let i = 0; i < X.length; i++) {
+      const r = Y[i] - (c0 + c1 * X[i]);
+      res[i] = r;
+      absRes[i] = abs(r);
+    }
+    const mad = median(absRes) * 1.4826 + 1e-9;
+    const lim = 3 * mad;
+    const nextX: number[] = [];
+    const nextY: number[] = [];
+    for (let i = 0; i < X.length; i++) {
+      if (absRes[i] <= lim) {
+        nextX.push(X[i]);
+        nextY.push(Y[i]);
+      }
+    }
+    X = nextX;
+    Y = nextY;
+  }
+
+  const prepare = (side: Side): PreparedSide => {
+    const { X: xs, Y: ys } = own[side];
+    const kept: number[] = [];
+    for (let i = 0; i < xs.length; i++) {
+      if (abs(ys[i] - (c0 + c1 * xs[i])) <= offPx) kept.push(i);
+    }
+    kept.sort((a, b) => xs[a] - xs[b]);
+    const m = kept.length;
+    const sx = new Float64Array(m);
+    const sv = new Float64Array(m);
+    for (let i = 0; i < m; i++) {
+      const idx = kept[i];
+      sx[i] = xs[idx];
+      sv[i] = ys[idx] - c1 * xs[idx];
+    }
+    const scratch = new Float64Array(m);
+    const allQ30 = m >= 8 ? quantileSlice(sv, 0, m, 0.3, scratch) : null;
+    return { m, sx, sv, allQ30, scratch, cacheLo: -1, cacheHi: -1, cacheVal: 0 };
+  };
+  const prep: Record<Side, PreparedSide> = { left: prepare('left'), right: prepare('right') };
+
+  const heightNear = (side: Side, x: number): number | null => {
+    const s = prep[side];
+    if (s.m < 8) return null;
+    for (let pass = 0; pass < 2; pass++) {
+      const reach = pass === 0 ? nearPx : 2 * nearPx;
+      const lo = lowerBoundF64(s.sx, x - reach);
+      const hi = upperBoundF64(s.sx, x + reach);
+      if (hi - lo >= 8) {
+        if (lo === 0 && hi === s.m) return s.allQ30;
+        if (lo === s.cacheLo && hi === s.cacheHi) return s.cacheVal;
+        const val = quantileSlice(s.sv, lo, hi, 0.3, s.scratch);
+        s.cacheLo = lo;
+        s.cacheHi = hi;
+        s.cacheVal = val;
+        return val;
+      }
+    }
+    return s.allQ30;
+  };
+  const level = (x: number, side: Side): number => (heightNear(side, x) ?? heightNear(side === 'left' ? 'right' : 'left', x) ?? c0) + c1 * x;
+
+  // How many still points it puts on the floor, computed in O(M log M) via sliding Fenwick trees.
+  let on = 0;
+  for (const side of ['left', 'right'] as const) {
+    const { X: qxs, Y: qys } = own[side];
+    const qn = qxs.length;
+    if (!qn) continue;
+    const other: Side = side === 'left' ? 'right' : 'left';
+    const active = prep[side].m >= 8 ? prep[side] : prep[other].m >= 8 ? prep[other] : null;
+    if (!active) {
+      for (let i = 0; i < qn; i++) if (abs(qys[i] - (c0 + c1 * qxs[i])) <= offPx) on++;
+      continue;
+    }
+    const qOrder = new Int32Array(qn);
+    for (let i = 0; i < qn; i++) qOrder[i] = i;
+    qOrder.sort((a, b) => qxs[a] - qxs[b]);
+
+    const m = active.m;
+    const vOrder = new Int32Array(m);
+    for (let i = 0; i < m; i++) vOrder[i] = i;
+    vOrder.sort((a, b) => active.sv[a] - active.sv[b]);
+    const rankOf = new Int32Array(m);
+    const valByRank = new Float64Array(m + 1);
+    for (let r = 0; r < m; r++) {
+      rankOf[vOrder[r]] = r + 1;
+      valByRank[r + 1] = active.sv[vOrder[r]];
+    }
+    const bit1 = makeBit(m, valByRank);
+    const bit2 = makeBit(m, valByRank);
+    const sx = active.sx;
+    let lo1 = 0, hi1 = 0, lo2 = 0, hi2 = 0;
+    const near2 = 2 * nearPx;
+    for (let qi = 0; qi < qn; qi++) {
+      const idx = qOrder[qi];
+      const qx = qxs[idx];
+      const qy = qys[idx];
+      const r1Hi = qx + nearPx;
+      const r1Lo = qx - nearPx;
+      while (hi1 < m && sx[hi1] <= r1Hi) bit1.add(rankOf[hi1++], 1);
+      while (lo1 < hi1 && sx[lo1] < r1Lo) bit1.add(rankOf[lo1++], -1);
+      const r2Hi = qx + near2;
+      const r2Lo = qx - near2;
+      while (hi2 < m && sx[hi2] <= r2Hi) bit2.add(rankOf[hi2++], 1);
+      while (lo2 < hi2 && sx[lo2] < r2Lo) bit2.add(rankOf[lo2++], -1);
+      const c1Len = hi1 - lo1;
+      const c2Len = hi2 - lo2;
+      const hVal = c1Len >= 8 ? bit1.q30(c1Len) : c2Len >= 8 ? bit2.q30(c2Len) : active.allQ30!;
+      if (abs(qy - (hVal + c1 * qx)) <= offPx) on++;
+    }
+  }
+
+  const band: number[] = [];
+  for (let i = 0; i < totalBoth; i++) {
+    const r = bothY[i] - (c0 + c1 * bothX[i]);
+    if (abs(r) <= offPx) band.push(r);
+  }
+  const span = arrayMax(bothX) - arrayMin(bothX);
+  const hidden = band.length > 4 && span > 0 ? Math.atan((quantile(band, 0.95) - quantile(band, 0.05)) / span) : 0;
+  return { c1, level, on, hidden };
 }
 
 /**
@@ -635,37 +945,9 @@ function stillPoints(traces: Record<Side, FootTrace>, sides: Side[]): { X: numbe
  * (heel and toe, the near foot and the far one; 5–95 %): over the run-up's span, that is `hidden`.
  */
 function fitFloor(traces: Record<Side, FootTrace>, nearPx: number, offPx: number): Floor | null {
-  const both = stillPoints(traces, ['left', 'right']);
-  if (both.X.length < 6) return null;
-  const cut = quantile(both.Y, 0.6);
-  let X = both.X.filter((_, i) => both.Y[i] <= cut);
-  let Y = both.Y.filter((y) => y <= cut);
-  let c0 = median(Y);
-  let c1 = 0;
-  for (let it = 0; it < 3 && X.length > 4; it++) {
-    if (max(...X) - min(...X) > 1) [c0, c1] = polyFit(X, Y, 1).c;
-    const res = X.map((x, i) => Y[i] - (c0 + c1 * x));
-    const mad = median(res.map(abs)) * 1.4826 + 1e-9;
-    const keep = res.map((r) => abs(r) <= 3 * mad);
-    X = X.filter((_, i) => keep[i]);
-    Y = Y.filter((_, i) => keep[i]);
-  }
-  const own = { left: stillPoints(traces, ['left']), right: stillPoints(traces, ['right']) };
-  const heightNear = (side: Side, x: number): number | null => {
-    const { X: xs, Y: ys } = own[side];
-    for (const reach of [nearPx, 2 * nearPx, Infinity]) {
-      const res = xs.flatMap((xi, i) => (abs(xi - x) <= reach && abs(ys[i] - (c0 + c1 * xi)) <= offPx ? [ys[i] - c1 * xi] : []));
-      if (res.length >= 8) return quantile(res, 0.3);
-    }
-    return null;
-  };
-  const level = (x: number, side: Side): number => (heightNear(side, x) ?? heightNear(side === 'left' ? 'right' : 'left', x) ?? c0) + c1 * x;
-  // How many still points it puts on the floor.
-  const on = (['left', 'right'] as const).reduce((n, side) => n + own[side].X.filter((x, i) => abs(own[side].Y[i] - level(x, side)) <= offPx).length, 0);
-  const band = both.X.flatMap((x, i) => (abs(both.Y[i] - (c0 + c1 * x)) <= offPx ? [both.Y[i] - (c0 + c1 * x)] : []));
-  const span = max(...both.X) - min(...both.X);
-  const hidden = band.length > 4 && span > 0 ? Math.atan((quantile(band, 0.95) - quantile(band, 0.05)) / span) : 0;
-  return { c1, level, on, hidden };
+  const left = stillRawPoints(traces, 'left');
+  const right = stillRawPoints(traces, 'right');
+  return fitFloorFromStill({ left: { X: left.rx, Y: left.sy }, right: { X: right.rx, Y: right.sy } }, nearPx, offPx);
 }
 
 /**
@@ -697,63 +979,138 @@ function edgeTime(
   const half = max(4, round(0.04 * fps));
   // The slowest a foot that is moving goes (px a frame): slower is standing still.
   const minSpeed = STILL_MS / scale / fps;
+  const maxWin = 2 * half + 2;
+  const idx = new Int32Array(maxWin);
+  const u = new Float64Array(maxWin);
+  const dx = new Float64Array(maxWin);
+  const dy = new Float64Array(maxWin);
+  const pU = new Float64Array(maxWin + 1);
+  const pU2 = new Float64Array(maxWin + 1);
+  const pDx = new Float64Array(maxWin + 1);
+  const pUDx = new Float64Array(maxWin + 1);
+  const pDy = new Float64Array(maxWin + 1);
+  const pUDy = new Float64Array(maxWin + 1);
+  const maxCurve = Math.ceil((2 * half) / 0.05) + 4;
+  let curveT = new Float64Array(maxCurve);
+  let curveRss = new Float64Array(maxCurve);
+  const isUp = kind === 'up';
+  const signY = isUp ? 1 : -1;
+
   let t = at;
-  let fit: { t: number; rss: number; n: number; curve: [number, number][] } | null = null;
+  let fitT = 0;
+  let fitRss = Infinity;
+  let fitN = 0;
+  let fitLen = 0;
   for (let iter = 0; iter < 4; iter++) {
     const c = round(t);
-    const lo = kind === 'up' ? max(contact[0], c - half) : max(0, c - half);
-    const hi = kind === 'down' ? min(contact[1] - 1, c + half) : min(pt.x.length - 1, c + half);
-    const idx: number[] = [];
-    const dx: number[] = [];
-    const dy: number[] = [];
+    const lo = isUp ? max(contact[0], c - half) : max(0, c - half);
+    const hi = !isUp ? min(contact[1] - 1, c + half) : min(pt.x.length - 1, c + half);
+    let m = 0;
+    let dd = 0;
     for (let i = lo; i <= hi; i++) {
-      if (Number.isNaN(pt.x[i]) || Number.isNaN(pt.y[i])) continue;
-      idx.push(i);
-      dx.push(kind === 'up' ? pt.x[i] - still.x : 0);
-      dy.push(pt.y[i] - still.y);
+      const xi = pt.x[i];
+      const yi = pt.y[i];
+      if (Number.isNaN(xi) || Number.isNaN(yi)) continue;
+      const dxi = isUp ? xi - still.x : 0;
+      const dyi = yi - still.y;
+      const ui = i - c;
+      idx[m] = i;
+      u[m] = ui;
+      dx[m] = dxi;
+      dy[m] = dyi;
+      dd += dxi * dxi + dyi * dyi;
+      pU[m + 1] = pU[m] + ui;
+      pU2[m + 1] = pU2[m] + ui * ui;
+      pDx[m + 1] = pDx[m] + dxi;
+      pUDx[m + 1] = pUDx[m] + ui * dxi;
+      pDy[m + 1] = pDy[m] + dyi;
+      pUDy[m + 1] = pUDy[m] + ui * dyi;
+      m++;
     }
-    if (idx.length < 6) return null;
-    const dd = dx.reduce((s2, v, k) => s2 + v * v + dy[k] * dy[k], 0);
-    const curve: [number, number][] = [];
+    if (m < 6) return null;
+    const totU = pU[m], totU2 = pU2[m], totDx = pDx[m], totUDx = pUDx[m], totDy = pDy[m], totUDy = pUDy[m];
     // Moments with at least two points either side, and no further than two windows from the rough edge.
     const first = max(idx[1] + 0.05, at - 2 * half);
-    const last = min(idx[idx.length - 2] - 0.05, at + 2 * half);
-    for (let k = 0; first + k * 0.05 <= last + 1e-9; k++) {
+    const last = min(idx[m - 2] - 0.05, at + 2 * half);
+    const steps = first <= last + 1e-9 ? Math.floor((last + 1e-9 - first) / 0.05) + 1 : 0;
+    if (steps <= 0) return null;
+    if (steps > curveT.length) {
+      curveT = new Float64Array(steps);
+      curveRss = new Float64Array(steps);
+    }
+    let bestT = first;
+    let bestRss = Infinity;
+    let ptr = 0;
+    for (let k = 0; k < steps; k++) {
       const t0 = first + k * 0.05;
-      let gg = 0;
-      let gx = 0;
-      let gy = 0;
-      idx.forEach((i, j) => {
-        const g = kind === 'up' ? max(0, i - t0) : min(0, i - t0);
-        gg += g * g;
-        gx += g * dx[j];
-        gy += g * dy[j];
-      });
+      const u0 = t0 - c;
+      let gg: number;
+      let gx: number;
+      let gy: number;
+      if (isUp) {
+        while (ptr < m && idx[ptr] <= t0) ptr++;
+        const cnt = m - ptr;
+        const su = totU - pU[ptr];
+        const su2 = totU2 - pU2[ptr];
+        const sdx = totDx - pDx[ptr];
+        const sudx = totUDx - pUDx[ptr];
+        const sdy = totDy - pDy[ptr];
+        const sudy = totUDy - pUDy[ptr];
+        gg = su2 - 2 * u0 * su + cnt * u0 * u0;
+        gx = sudx - u0 * sdx;
+        gy = sudy - u0 * sdy;
+      } else {
+        while (ptr < m && idx[ptr] < t0) ptr++;
+        const cnt = ptr;
+        const su = pU[ptr];
+        const su2 = pU2[ptr];
+        const sdy = pDy[ptr];
+        const sudy = pUDy[ptr];
+        gg = su2 - 2 * u0 * su + cnt * u0 * u0;
+        gx = 0;
+        gy = sudy - u0 * sdy;
+      }
       // Least squares velocity through the still point; a foot leaving goes up, one landing comes down (vy·g > 0),
       // and at no less than the slowest a moving foot goes.
       let vx = gx / gg;
       let vy = gy / gg;
-      if (vy * (kind === 'up' ? 1 : -1) < 0) vy = 0;
+      if (vy * signY < 0) vy = 0;
       const speed = hypot(vx, vy);
       if (speed < minSpeed) {
         const f = speed > 0 ? minSpeed / speed : 0;
         vx *= f;
-        vy = speed > 0 ? vy * f : kind === 'up' ? minSpeed : -minSpeed;
+        vy = speed > 0 ? vy * f : isUp ? minSpeed : -minSpeed;
       }
-      curve.push([t0, dd - 2 * (vx * gx + vy * gy) + (vx * vx + vy * vy) * gg]);
+      const rss = dd - 2 * (vx * gx + vy * gy) + (vx * vx + vy * vy) * gg;
+      curveT[k] = t0;
+      curveRss[k] = rss;
+      if (rss < bestRss) {
+        bestRss = rss;
+        bestT = t0;
+      }
     }
-    if (!curve.length) return null;
-    const best = curve.reduce((a, b) => (b[1] < a[1] ? b : a));
-    const moved = abs(best[0] - t);
-    t = best[0];
-    fit = { t, rss: best[1], n: idx.length * (kind === 'up' ? 2 : 1), curve };
+    const moved = abs(bestT - t);
+    t = bestT;
+    fitT = bestT;
+    fitRss = bestRss;
+    fitN = m * (isUp ? 2 : 1);
+    fitLen = steps;
     if (moved < 0.5) break;
   }
-  if (!fit) return null;
-  const variance = max(still.sd * still.sd, fit.rss / max(1, fit.n - 2));
-  const inside = fit.curve.filter(([, rss]) => rss <= fit!.rss + 3.84 * variance).map(([t0]) => t0);
-  const spread = max(fit.t - min(...inside), max(...inside) - fit.t);
-  return { t: fit.t, err: hypot(spread, EVENT_FLOOR_FRAMES) };
+  if (!fitLen) return null;
+  const variance = max(still.sd * still.sd, fitRss / max(1, fitN - 2));
+  const limit = fitRss + 3.84 * variance;
+  let minIn = Infinity;
+  let maxIn = -Infinity;
+  for (let k = 0; k < fitLen; k++) {
+    if (curveRss[k] <= limit) {
+      const t0 = curveT[k];
+      if (t0 < minIn) minIn = t0;
+      if (t0 > maxIn) maxIn = t0;
+    }
+  }
+  const spread = max(fitT - minIn, maxIn - fitT);
+  return { t: fitT, err: hypot(spread, EVENT_FLOOR_FRAMES) };
 }
 
 /**
@@ -926,6 +1283,19 @@ const measured = (key: MetricKey, value: number, error: number): Measured => ({ 
  */
 export function analyseTechnique(input: TechniqueInput): { ok: true; result: TechniqueResult } | { ok: false; problem: TechniqueProblem } {
   const { frames, captureFps: fps, markers } = input;
+  if (!Number.isFinite(fps) || fps <= 0) return { ok: false, problem: 'frame-rate' };
+  if (
+    markers &&
+    (!Number.isFinite(markers.distanceM) ||
+      markers.distanceM <= 0 ||
+      !Number.isFinite(markers.a.x) ||
+      !Number.isFinite(markers.a.y) ||
+      !Number.isFinite(markers.b.x) ||
+      !Number.isFinite(markers.b.y))
+  ) {
+    return { ok: false, problem: 'markers' };
+  }
+  if (!frames.length) return { ok: false, problem: 'no-athlete' };
   const flags: QualityFlag[] = [];
   const picked = pickAthlete(frames, input.target);
   const found = picked.filter(Boolean).length;
@@ -968,17 +1338,23 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
   if (labelledNearSide(athlete) !== near) athlete = athlete.map((p) => (p ? swapSides(p) : null));
 
   let frame: Frame = { origin: markers ? markers.a : { x: 0, y: 0 }, xAxis: runDir, up };
+  const frame0 = frame;
   const maxGap = round(MAX_BRIDGE_S * fps);
   let s = seriesOf(athlete, frames, frame, maxGap);
   let traces = footTraces(s, fps, roughScale);
   // The floor under a spot comes from the feet within a metre of it, and is within 10 cm of the line through them all.
   const nearPx = 1 / roughScale;
   const offPx = 0.1 / roughScale;
-  const floor0 = fitFloor(traces, nearPx, offPx);
+  const stillRaw0: Record<Side, StillRaw> = { left: stillRawPoints(traces, 'left'), right: stillRawPoints(traces, 'right') };
+  const floor0 = fitFloorFromStill(
+    { left: { X: stillRaw0.left.rx, Y: stillRaw0.left.sy }, right: { X: stillRaw0.right.rx, Y: stillRaw0.right.sy } },
+    nearPx,
+    offPx,
+  );
   if (!floor0) return { ok: false, problem: 'no-plant' };
   // A tilted phone: turn the frame so the floor is level, and read everything again; none with markers, whose line is
-  // the floor. Again while the floor still slopes: the fit keeps the lower part of a sloping floor's points, which
-  // trims one end of the run-up more than the other, so one turn falls short. `releveled` is the whole turn (rad).
+  // the floor. Because bridge, lowPass and speed magnitude are invariant under 2D orthogonal rotation, the still mask
+  // stays identical across iterations: rotate only the still points during convergence, then rotate series/traces once.
   let floor = floor0;
   let turned = 0;
   for (let it = 0; it < 4 && !markers && abs(floor.c1) > 1e-3; it++) {
@@ -986,16 +1362,65 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
     let turnedUp = { x: along.y, y: -along.x };
     if (dot(turnedUp, frame.up) < 0) turnedUp = { x: -turnedUp.x, y: -turnedUp.y };
     const turnedFrame = { origin: frame.origin, xAxis: along, up: turnedUp };
-    const turnedS = seriesOf(athlete, frames, turnedFrame, maxGap);
-    const turnedTraces = footTraces(turnedS, fps, roughScale);
-    const turnedFloor = fitFloor(turnedTraces, nearPx, offPx) ?? floor;
+    const ux = dot(along, frame0.xAxis);
+    const uy = dot(along, frame0.up);
+    const vx = dot(turnedUp, frame0.xAxis);
+    const vy = dot(turnedUp, frame0.up);
+    const rotStill = (sr: StillRaw): StillSet => {
+      const m = sr.rx.length;
+      const X = new Array<number>(m);
+      const Y = new Array<number>(m);
+      for (let i = 0; i < m; i++) {
+        X[i] = ux * sr.rx[i] + uy * sr.ry[i];
+        Y[i] = vx * sr.sx[i] + vy * sr.sy[i];
+      }
+      return { X, Y };
+    };
+    const turnedFloor = fitFloorFromStill({ left: rotStill(stillRaw0.left), right: rotStill(stillRaw0.right) }, nearPx, offPx) ?? floor;
     // A turn is kept only if it leaves as many still feet on the floor: a tilted phone turned level puts them on it, but
     // a run-up that comes at the camera (its floor bends in the picture) isn't a tilt, and turning for it takes the
     // feet of the plant off the floor. A further turn only while it levels the floor: feet hanging still from the rim
     // keep the fit sloping however far it turns.
     if (turnedFloor.on < floor.on || (it > 0 && abs(turnedFloor.c1) >= abs(floor.c1))) break;
     turned += Math.atan(floor.c1);
-    [up, frame, s, traces, floor] = [turnedUp, turnedFrame, turnedS, turnedTraces, turnedFloor];
+    [up, frame, floor] = [turnedUp, turnedFrame, turnedFloor];
+  }
+  if (frame !== frame0) {
+    const ux = dot(frame.xAxis, frame0.xAxis);
+    const uy = dot(frame.xAxis, frame0.up);
+    const vx = dot(frame.up, frame0.xAxis);
+    const vy = dot(frame.up, frame0.up);
+    const rotPair = (xs: number[], ys: number[]): Track2 => {
+      const len = xs.length;
+      const rx = new Array<number>(len);
+      const ry = new Array<number>(len);
+      for (let i = 0; i < len; i++) {
+        const a = xs[i];
+        const b = ys[i];
+        rx[i] = ux * a + uy * b;
+        ry[i] = vx * a + vy * b;
+      }
+      return { x: rx, y: ry };
+    };
+    const rotTrace = (pt: PointTrace): PointTrace => {
+      const raw = rotPair(pt.x, pt.y);
+      const sm = rotPair(pt.sx, pt.sy);
+      return { x: raw.x, y: raw.y, sx: sm.x, sy: sm.y, still: pt.still };
+    };
+    s = {
+      frame: s.frame,
+      lost: s.lost,
+      com: rotPair(s.com.x, s.com.y),
+      hip: rotPair(s.hip.x, s.hip.y),
+      feet: {
+        left: { heel: rotPair(s.feet.left.heel.x, s.feet.left.heel.y), toe: rotPair(s.feet.left.toe.x, s.feet.left.toe.y) },
+        right: { heel: rotPair(s.feet.right.heel.x, s.feet.right.heel.y), toe: rotPair(s.feet.right.toe.x, s.feet.right.toe.y) },
+      },
+    };
+    traces = {
+      left: { heel: rotTrace(traces.left.heel), toe: rotTrace(traces.left.toe) },
+      right: { heel: rotTrace(traces.right.heel), toe: rotTrace(traces.right.toe) },
+    };
   }
   // The floor's whole slope in the picture is in doubt, turned or not.
   const releveled = max(abs(turned), abs(Math.atan(floor0.c1)));
@@ -1021,9 +1446,13 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
       : { t: lastOff.upAt, err: lastOff.upErr };
   // The plant toes, each with the height it stood at in its contact's second half.
   const tol = FLOOR_TOL_M / roughScale;
+  const frameIdxAt = (v: number) => {
+    const k = s.frame.findIndex((f) => f >= v);
+    return k < 0 ? s.frame.length : k;
+  };
   const toes = plant.map((c) => ({
     toe: traces[c.foot].toe,
-    y: standingHeight(traces[c.foot].toe, s.frame.findIndex((f) => f >= (c.downAt + c.upAt) / 2), s.frame.findIndex((f) => f >= c.upAt)),
+    y: standingHeight(traces[c.foot].toe, frameIdxAt((c.downAt + c.upAt) / 2), frameIdxAt(c.upAt)),
   }));
   // A take-off whose moment wasn't seen has its contact end before the frames the model lost there, which keeps a
   // two-foot take-off's feet together in the plant (moved past them, a foot would fall out of it). The take-off itself
@@ -1111,25 +1540,77 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
   // a dozen points, whose own scatter can come out small enough by chance to make plain jitter look like a hang.
   const jitter = flightJitter(all.ts, all.ys, fps);
   let n = all.ts.length;
-  for (let m = start; m + block <= all.ts.length; m++) {
-    const f = polyFit(all.ts.slice(0, m), all.ys.slice(0, m), 2);
-    if (f.c[2] < 0 && all.ts[m] > -f.c[1] / (2 * f.c[2]) + 0.2) break;
-    let sum = 0;
-    for (let j = m; j < m + block; j++) sum += all.ys[j] - (f.c[0] + f.c[1] * all.ts[j] + f.c[2] * all.ts[j] ** 2);
-    const tm = (all.ts[m] + all.ts[m + block - 1]) / 2;
-    const p = [1, tm, tm * tm];
-    const sd = max(f.sd, jitter);
-    // The fit's covariance scales with the jitter it assumed.
-    const predVar = p.reduce((acc, pi, i) => acc + pi * p.reduce((a2, pj, j) => a2 + f.cov[i][j] * pj, 0), 0) * (f.sd > 0 ? (sd / f.sd) ** 2 : 1);
-    if (abs(sum / block) > max(4 * sqrt(sd ** 2 / block + predVar), 0.01 / roughScale)) {
-      n = max(start, m - (block >> 1));
-      flags.push('hang');
-      break;
+  if (start + block <= all.ts.length) {
+    // Incremental 8-moment quadratic fit + closed-form 3x3 symmetric inverse + prefix sums for O(N) hang detection.
+    const y0 = all.ys[0];
+    const lenAll = all.ts.length;
+    const prefY = new Float64Array(lenAll + 1);
+    const prefT = new Float64Array(lenAll + 1);
+    const prefT2 = new Float64Array(lenAll + 1);
+    for (let i = 0; i < lenAll; i++) {
+      const ti = all.ts[i];
+      prefY[i + 1] = prefY[i] + (all.ys[i] - y0);
+      prefT[i + 1] = prefT[i] + ti;
+      prefT2[i + 1] = prefT2[i] + ti * ti;
+    }
+    let s1 = 0, s2 = 0, s3 = 0, s4 = 0;
+    let sy0 = 0, sy1 = 0, sy2 = 0, syy = 0;
+    const addMoment = (i: number) => {
+      const ti = all.ts[i];
+      const ti2 = ti * ti;
+      const yi = all.ys[i] - y0;
+      s1 += ti;
+      s2 += ti2;
+      s3 += ti2 * ti;
+      s4 += ti2 * ti2;
+      sy0 += yi;
+      sy1 += ti * yi;
+      sy2 += ti2 * yi;
+      syy += yi * yi;
+    };
+    for (let i = 0; i < start; i++) addMoment(i);
+    for (let m = start; m + block <= lenAll; m++) {
+      if (m > start) addMoment(m - 1);
+      const s0 = m;
+      const c00 = s2 * s4 - s3 * s3;
+      const c01 = s2 * s3 - s1 * s4;
+      const c02 = s1 * s3 - s2 * s2;
+      const c11 = s0 * s4 - s2 * s2;
+      const c12 = s1 * s2 - s0 * s3;
+      const c22 = s0 * s2 - s1 * s1;
+      const det = s0 * c00 + s1 * c01 + s2 * c02;
+      if (!(c22 > 1e-12 * s0 * max(1, s2)) || !(abs(det) > 1e-12 * c22 * max(1, s4))) continue;
+      const invDet = 1 / det;
+      const i00 = c00 * invDet;
+      const i01 = c01 * invDet;
+      const i02 = c02 * invDet;
+      const i11 = c11 * invDet;
+      const i12 = c12 * invDet;
+      const i22 = c22 * invDet;
+      const b0 = i00 * sy0 + i01 * sy1 + i02 * sy2;
+      const b1 = i01 * sy0 + i11 * sy1 + i12 * sy2;
+      const b2 = i02 * sy0 + i12 * sy1 + i22 * sy2;
+      if (b2 < 0 && all.ts[m] > -b1 / (2 * b2) + 0.2) break;
+      const sum = prefY[m + block] - prefY[m] - b0 * block - b1 * (prefT[m + block] - prefT[m]) - b2 * (prefT2[m + block] - prefT2[m]);
+      const ss = max(0, syy - (b0 * sy0 + b1 * sy1 + b2 * sy2));
+      const fSd = sqrt(ss / (m - 3));
+      const sd = max(fSd, jitter);
+      const tm = (all.ts[m] + all.ts[m + block - 1]) / 2;
+      const tm2 = tm * tm;
+      // The fit's covariance scales with the jitter it assumed.
+      const quad = i00 + 2 * i01 * tm + (2 * i02 + i11) * tm2 + 2 * i12 * tm * tm2 + i22 * tm2 * tm2;
+      const predVar = fSd > 0 ? max(0, quad) * sd * sd : 0;
+      if (abs(sum / block) > max(4 * sqrt((sd * sd) / block + predVar), 0.01 / roughScale)) {
+        n = max(start, m - (block >> 1));
+        flags.push('hang');
+        break;
+      }
     }
   }
   const pts = { ts: all.ts.slice(0, n), ys: all.ys.slice(0, n), xs: all.xs.slice(0, n) };
   const fy = polyFit(pts.ts, pts.ys, 2);
   const fx = polyFit(pts.ts, pts.xs, 1);
+  if (!fy || !fx) return { ok: false, problem: 'no-jump' };
   const curvature = -2 * fy.c[2];
   if (!(curvature > 0)) return { ok: false, problem: 'no-jump' };
   const gravityScale = G / curvature;
@@ -1217,7 +1698,7 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
   // truth in 2 of 40 clips.
   const runUpTilt = () => {
     const k0 = s.frame.findIndex((f) => f >= takeoffAt);
-    const upTo = (pt: PointTrace): PointTrace => ({ x: pt.x.slice(0, k0), y: pt.y.slice(0, k0), sy: pt.sy.slice(0, k0), still: pt.still.slice(0, k0) });
+    const upTo = (pt: PointTrace): PointTrace => ({ x: pt.x.slice(0, k0), y: pt.y.slice(0, k0), sx: pt.sx.slice(0, k0), sy: pt.sy.slice(0, k0), still: pt.still.slice(0, k0) });
     const runUp = k0 > 0 ? fitFloor({ left: { heel: upTo(traces.left.heel), toe: upTo(traces.left.toe) }, right: { heel: upTo(traces.right.heel), toe: upTo(traces.right.toe) } }, nearPx, offPx) : null;
     return runUp ? abs(Math.atan(runUp.c1)) : 0;
   };
@@ -1357,13 +1838,15 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
     });
     if (ts.length >= 4) {
       const fin = polyFit(ts, xs, 1);
-      const vin = fin.c[1] * floorScale;
-      // The fit, the segment model's drift over this short stretch, a run-up that comes at the camera, and the lines'
-      // scale where it is on theirs (the take-off speed is on gravity's, but for after a short fall). Both speeds on one
-      // scale, where it may be as far off as the scales are apart, move the braking by that share of it; the run-in speed
-      // alone on the lines'. The take-off speed's own share of the gap is in that, not in its error here.
-      const vinErr = sqrt((1.96 * fin.se[1] * floorScale) ** 2 + (COM_DRIFT_M / (ts[ts.length - 1] - ts[0])) ** 2 + (vin * sizeChange) ** 2 + (vin * linesRel) ** 2);
-      metrics.brake = measured('brake', vin - vx, hypot(vinErr, vxOwnErr) + abs(vxScale === floorScale ? vin - vx : vin) * scalesApart);
+      if (fin) {
+        const vin = fin.c[1] * floorScale;
+        // The fit, the segment model's drift over this short stretch, a run-up that comes at the camera, and the lines'
+        // scale where it is on theirs (the take-off speed is on gravity's, but for after a short fall). Both speeds on one
+        // scale, where it may be as far off as the scales are apart, move the braking by that share of it; the run-in speed
+        // alone on the lines'. The take-off speed's own share of the gap is in that, not in its error here.
+        const vinErr = sqrt((1.96 * fin.se[1] * floorScale) ** 2 + (COM_DRIFT_M / (ts[ts.length - 1] - ts[0])) ** 2 + (vin * sizeChange) ** 2 + (vin * linesRel) ** 2);
+        metrics.brake = measured('brake', vin - vx, hypot(vinErr, vxOwnErr) + abs(vxScale === floorScale ? vin - vx : vin) * scalesApart);
+      }
     }
   }
 
@@ -1372,7 +1855,7 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
   const angleSeries = (fn: (p: Pose) => number) => smoothSeries(athlete.map((p) => (p ? fn(p) : NaN)), fps, 12);
   const knee = angleSeries((p) => jointAngle(p[SIDE[leg].hip], p[SIDE[leg].knee], p[SIDE[leg].ankle]));
   const inPlant = s.frame.flatMap((f, i) => (f >= plantDownAt && f < takeoffAt && !Number.isNaN(knee[i]) ? [knee[i]] : []));
-  if (inPlant.length) metrics.knee = measured('knee', min(...inPlant), KNEE_ERROR_DEG);
+  if (inPlant.length) metrics.knee = measured('knee', arrayMin(inPlant), KNEE_ERROR_DEG);
   // Trunk at the plant's first touch: positive leans back, away from the run.
   const lean = angleSeries((p) => {
     const sh = toWorld(frame, mid(p[LM.leftShoulder], p[LM.rightShoulder]));

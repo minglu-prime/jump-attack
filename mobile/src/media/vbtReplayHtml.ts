@@ -49,7 +49,9 @@ export function vbtReplayHtml(c: VbtReplayConfig): string {
   var video = document.getElementById('video');
   var out = document.getElementById('out');
   var g = out.getContext('2d');
-  var W = 720, H = 1280, VW = 720, VH = 1280, duration = 0, busy = false, stopAsked = false;
+  var W = 720, H = 1280, VW = 720, VH = 1280, duration = 0, busy = false, stopAsked = false, exportingNow = false, lastSpeed = 1;
+  var acks = {};
+  var CHUNK_BYTES = 512 * 1024;
 
   function post(m) {
     var s = JSON.stringify(m);
@@ -273,10 +275,38 @@ export function vbtReplayHtml(c: VbtReplayConfig): string {
     return !stopAsked;
   }
 
+  function flushAcks(ok) {
+    var keys = Object.keys(acks);
+    for (var i = 0; i < keys.length; i++) {
+      var fn = acks[keys[i]];
+      delete acks[keys[i]];
+      fn(ok);
+    }
+  }
+
+  function ack(part, ok) {
+    var fn = acks[part];
+    if (fn) {
+      delete acks[part];
+      fn(ok !== false);
+    }
+  }
+
+  function blobToBase64(piece) {
+    return piece.arrayBuffer().then(function (buf) {
+      var u8 = new Uint8Array(buf);
+      if (typeof u8.toBase64 === 'function') return u8.toBase64();
+      var s = '';
+      for (var i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+      return btoa(s);
+    });
+  }
+
   async function play(speed) {
-    if (busy) { stopAsked = true; while (busy) await wait(20); }
+    lastSpeed = speed || lastSpeed || 1;
+    if (busy) { stopAsked = true; flushAcks(false); while (busy) await wait(20); }
     stopAsked = false; busy = true;
-    try { await run(false, speed || 1); } finally { busy = false; }
+    try { await run(false, lastSpeed); } finally { busy = false; }
   }
 
   function pickType() {
@@ -287,8 +317,8 @@ export function vbtReplayHtml(c: VbtReplayConfig): string {
 
   async function exportVideo(speed) {
     if (typeof MediaRecorder === 'undefined' || !out.captureStream) return post({ type: 'unsupported' });
-    if (busy) { stopAsked = true; while (busy) await wait(20); }
-    stopAsked = false; busy = true;
+    if (busy) { stopAsked = true; flushAcks(false); while (busy) await wait(20); }
+    stopAsked = false; busy = true; exportingNow = true;
     try {
       var type = pickType();
       var stream = out.captureStream(C.outFps);
@@ -303,16 +333,40 @@ export function vbtReplayHtml(c: VbtReplayConfig): string {
       await stopped;
       if (!finished) return post({ type: 'cancelled' });
       var blob = new Blob(parts, { type: rec.mimeType || type || 'video/mp4' });
-      var url = await new Promise(function (r) { var fr = new FileReader(); fr.onload = function () { r(fr.result); }; fr.readAsDataURL(blob); });
-      var b64 = String(url).slice(String(url).indexOf(',') + 1), size = 512 * 1024, n = Math.ceil(b64.length / size);
-      for (var i = 0; i < n; i++) post({ type: 'file', mime: blob.type, part: i, parts: n, data: b64.slice(i * size, (i + 1) * size) });
+      parts.length = 0;
+      var totalBytes = blob.size;
+      var n = Math.max(1, Math.ceil(totalBytes / CHUNK_BYTES));
+      for (var i = 0; i < n; i++) {
+        if (stopAsked) return post({ type: 'cancelled' });
+        var piece = blob.slice(i * CHUNK_BYTES, Math.min(totalBytes, (i + 1) * CHUNK_BYTES));
+        var data = await blobToBase64(piece);
+        var acked = new Promise(function (resolve) { acks[i] = resolve; });
+        post({ type: 'file', mime: blob.type, part: i, parts: n, data: data, totalBytes: totalBytes });
+        var ok = await acked;
+        if (!ok || stopAsked) return;
+      }
     } catch (e) {
       post({ type: 'error', message: String(e && e.message || e) });
-    } finally { busy = false; }
+    } finally { flushAcks(false); exportingNow = false; busy = false; }
   }
 
-  function cancel() { stopAsked = true; }
-  window.vbtReplay = { play: play, exportVideo: exportVideo, cancel: cancel };
+  function updateConfig(next) {
+    if (!next) return;
+    if (next.title != null) C.title = next.title;
+    if (next.subtitle != null) C.subtitle = next.subtitle;
+    if (next.date != null) C.date = next.date;
+    if (next.brand != null) C.brand = next.brand;
+    if (next.fileFps != null) C.fileFps = next.fileFps;
+    if (next.outFps != null) C.outFps = next.outFps;
+    if (next.colors) C.colors = next.colors;
+    if (next.overlay) { C.overlay = next.overlay; O = C.overlay; }
+    if (!exportingNow && duration > 0 && VW && VH) {
+      play(lastSpeed);
+    }
+  }
+
+  function cancel() { stopAsked = true; flushAcks(false); }
+  window.vbtReplay = { play: play, exportVideo: exportVideo, cancel: cancel, ack: ack, updateConfig: updateConfig };
 
   video.addEventListener('error', function () { post({ type: 'error', message: '视频打不开：' + (video.error && video.error.message || '格式不支持') }); });
   video.addEventListener('loadedmetadata', function () {

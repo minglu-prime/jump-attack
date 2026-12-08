@@ -32,6 +32,7 @@ type SyncContextValue = {
 };
 
 const SyncContext = createContext<SyncContextValue | null>(null);
+const SyncEpochContext = createContext<number>(0);
 
 const device = () => (Platform.OS === 'web' ? tr('网页') : Platform.OS === 'ios' ? 'iPhone' : 'Android');
 
@@ -66,13 +67,21 @@ export function SyncProvider({ children, remountChildren = true }: { children: R
 
   /** One sync for an account; skipped while another is running. */
   const run = useCallback(
-    async (userId: string, choice?: SyncChoice) => {
+    async (uid: string, choice?: SyncChoice) => {
       if (!supabase || running.current) return;
       running.current = true;
       setBusy(true);
-      const outcome = await syncWithCloud(db, supabaseBackups(supabase, userId), Storage, userId, device(), choice);
-      running.current = false;
-      setBusy(false);
+      let outcome: SyncOutcome;
+      try {
+        outcome = await syncWithCloud(db, supabaseBackups(supabase, uid), Storage, uid, device(), choice);
+      } catch (e) {
+        console.error('Cloud sync failed:', e);
+        setStatus(tr('出错了：{message}', { message: e instanceof Error ? e.message : String(e) }));
+        return;
+      } finally {
+        running.current = false;
+        setBusy(false);
+      }
       const now = clock(new Date().toISOString());
       if (outcome.kind === 'conflict') {
         setStatus(tr('手机和云端的数据不一样，选一份保留'));
@@ -81,7 +90,13 @@ export function SyncProvider({ children, remountChildren = true }: { children: R
       }
       setConflict(null);
       setStatus(outcome.kind === 'failed' ? outcome.problem : `${tr(STATUS[outcome.kind])} · ${now}`);
-      if (outcome.kind === 'downloaded') await dataReplaced();
+      if (outcome.kind === 'downloaded') {
+        try {
+          await dataReplaced();
+        } catch (e) {
+          console.error('Could not refresh after cloud restore:', e);
+        }
+      }
     },
     [db, supabase, dataReplaced],
   );
@@ -148,9 +163,22 @@ export function SyncProvider({ children, remountChildren = true }: { children: R
       signIn: (email, password) => auth('signInWithPassword', email, password),
       signUp: (email, password) => auth('signUp', email, password),
       signOut: async () => {
-        await supabase?.auth.signOut();
-        setStatus(null);
-        setConflict(null);
+        try {
+          const res = await supabase?.auth.signOut();
+          if (res?.error) {
+            const problem = authProblem(res.error.message);
+            setStatus(problem);
+            Alert.alert(tr('出错了'), problem);
+            return;
+          }
+          setStatus(null);
+          setConflict(null);
+        } catch (e) {
+          console.error('Sign out failed:', e);
+          const problem = authProblem(e instanceof Error ? e.message : String(e));
+          setStatus(problem);
+          Alert.alert(tr('出错了'), problem);
+        }
       },
       syncNow,
       dataReplaced,
@@ -159,9 +187,11 @@ export function SyncProvider({ children, remountChildren = true }: { children: R
   }, [supabase, session, busy, status, conflict, syncNow, dataReplaced, epoch]);
 
   return (
-    <SyncContext.Provider value={value}>
-      {remountChildren ? <Fragment key={epoch}>{children}</Fragment> : children}
-    </SyncContext.Provider>
+    <SyncEpochContext.Provider value={epoch}>
+      <SyncContext.Provider value={value}>
+        {remountChildren ? <Fragment key={epoch}>{children}</Fragment> : children}
+      </SyncContext.Provider>
+    </SyncEpochContext.Provider>
   );
 }
 
@@ -186,4 +216,9 @@ export function useSync(): SyncContextValue {
 /** Optional read for screens that may be rendered in isolation without SyncProvider (e.g. unit tests). */
 export function useOptionalSync(): SyncContextValue | null {
   return useContext(SyncContext);
+}
+
+/** Counts full database restores only, so layouts and providers do not re-render when sync busy/status changes. */
+export function useSyncEpoch(): number {
+  return useContext(SyncEpochContext);
 }

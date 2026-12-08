@@ -13,7 +13,7 @@ export async function stageForGrabbing(videoUri: string, page: (videoName: strin
   const clip = new File(dir, `clip-${Date.now()}${ext}`);
   await source.copy(clip);
   const html = new File(dir, 'grab.html');
-  html.write(page(clip.name));
+  await html.write(page(clip.name));
   return { page: html.uri, dir: dir.uri };
 }
 
