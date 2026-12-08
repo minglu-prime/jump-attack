@@ -81,6 +81,28 @@ describe('exportAthlete', () => {
     await db.execAsync(`CREATE TABLE future_thing (id INTEGER PRIMARY KEY, athlete_id INTEGER REFERENCES athlete(id)); INSERT INTO future_thing VALUES (1, 1), (2, ${mate});`);
     expect((await exportAthlete(db, mate)).tables.future_thing).toEqual([{ id: 2, athlete_id: mate }]);
   });
+
+  it('chunks large IN (...) queries so exporting >1000 sessions never hits SQLite variable limits', async () => {
+    const db = await setup();
+    const count = 1150;
+    await db.withTransactionAsync(async () => {
+      for (let i = 0; i < count; i++) {
+        const sid = `bulk-${String(i).padStart(4, '0')}`;
+        await db.runAsync("INSERT INTO test_session (id, athlete_id, metric_code, started_at) VALUES (?, 1, 'cmj', '2026-10-01T10:00:00Z')", sid);
+        await db.runAsync('INSERT INTO trial (session_id, value) VALUES (?, ?)', sid, 40 + (i % 20));
+      }
+    });
+    const getAll = jest.spyOn(db, 'getAllAsync');
+    const file = await exportAthlete(db, 1);
+    for (const call of getAll.mock.calls) {
+      const params = Array.isArray(call[1]) ? call[1] : call.slice(1);
+      expect(params.length).toBeLessThanOrEqual(500);
+    }
+    getAll.mockRestore();
+    expect(file.tables.test_session).toHaveLength(count);
+    expect(file.tables.trial).toHaveLength(count);
+    expect(file.tables).not.toHaveProperty('_local_sync_state');
+  });
 });
 
 describe('importAthlete', () => {

@@ -1,4 +1,4 @@
-import { athleteFileName, ATHLETE_FORMAT, backupFileName, BACKUP_FORMAT, backupHash, describeBackup, fitsColumn, isPristine, parseAthleteFile, parseBackup, retargetId, type Backup } from '../backup';
+import { athleteFileName, ATHLETE_FORMAT, backupFileName, BACKUP_FORMAT, backupHash, describeBackup, fitsColumn, isPristine, parseAthleteFile, parseBackup, parseBackupObject, retargetId, type Backup } from '../backup';
 
 function backup(overrides: Partial<Backup> = {}): Backup {
   return {
@@ -63,6 +63,24 @@ describe('parseBackup', () => {
     const b = backup();
     b.tables.athlete = [];
     expect(parseBackup(JSON.stringify(b), 7)).toEqual({ ok: false, problem: '备份里没有测试对象。' });
+  });
+});
+
+describe('parseBackupObject', () => {
+  it('validates an already-parsed object directly without re-serializing it', () => {
+    const b = backup();
+    expect(parseBackupObject(b, 7)).toEqual({ ok: true, backup: b });
+    expect(parseBackupObject({ ...b, schema_version: 8 }, 7)).toEqual({ ok: false, problem: '这份备份来自更新版本的 App，先更新 App 再恢复。' });
+    expect(parseBackupObject({ ...b, format: ATHLETE_FORMAT }, 7)).toEqual({
+      ok: false,
+      problem: '这是单个运动员的数据文件，请在「我的 → 测试对象」里用「导入运动员」。',
+    });
+    expect(parseBackupObject(null, 7)).toEqual({ ok: false, problem: '这不是 Jump Attack 的备份文件。' });
+    expect(parseBackupObject({ ...b, tables: { ...b.tables, athlete: [] } }, 7)).toEqual({ ok: false, problem: '备份里没有测试对象。' });
+    expect(parseBackupObject({ ...b, tables: { ...b.tables, trial: [{ id: 1, value: NaN }] } }, 7)).toEqual({
+      ok: false,
+      problem: '备份文件里的 trial 有损坏的记录。',
+    });
   });
 });
 

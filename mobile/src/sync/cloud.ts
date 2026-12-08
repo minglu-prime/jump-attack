@@ -13,8 +13,15 @@ export interface CloudBackups {
   upload(b: { backup: Backup; hash: string; device: string; date: ISODate }): Promise<void>;
 }
 
-function check<T>(r: { data: T; error: { message: string } | null }): T {
-  if (r.error) throw new Error(r.error.message);
+type CloudError = Error & { code?: string; status?: number };
+
+function check<T>(r: { data: T; error: { message: string; code?: string } | null; status?: number }): T {
+  if (r.error) {
+    const err: CloudError = new Error(r.error.message);
+    if (r.error.code) err.code = r.error.code;
+    if (typeof r.status === 'number') err.status = r.status;
+    throw err;
+  }
   return r.data;
 }
 

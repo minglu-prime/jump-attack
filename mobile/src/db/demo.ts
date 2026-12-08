@@ -5,6 +5,7 @@ import { buildDemoAthlete } from '@/domain/demoAthlete';
 import { toISODate } from '@/domain/dates';
 
 import { importAthlete } from './athleteData';
+import { withWriteTx } from './lock';
 import { LATEST_VERSION } from './migrations';
 import { listAthletes, type Athlete } from './repo';
 
@@ -45,6 +46,12 @@ async function insertDemo(db: SQLiteDatabase): Promise<number> {
 
 /** Removes the sample athlete and, by the foreign keys, everything recorded for them. Real athletes stay. */
 export async function deleteDemoAthlete(db: SQLiteDatabase): Promise<void> {
-  await db.execAsync('PRAGMA foreign_keys = ON');
-  await db.runAsync('DELETE FROM athlete WHERE is_demo = 1');
+  await withWriteTx(
+    db,
+    async () => {
+      await db.execAsync('PRAGMA foreign_keys = ON');
+      await db.runAsync('DELETE FROM athlete WHERE is_demo = 1');
+    },
+    { bumpDirty: false },
+  );
 }

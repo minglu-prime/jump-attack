@@ -5,7 +5,9 @@ import type { LadderJump } from '@/domain/dropJump';
 import { roundTo } from '@/domain/interval';
 import { DROP_JUMP, LOADED_SJ } from '@/domain/metrics';
 
-import { addTrial, ensureSession } from './repo';
+import { safeJsonObject } from './json';
+import { withWriteTx } from './lock';
+import { addTrialInTx, ensureSessionInTx } from './repo';
 
 /** Squat jumps with the load on the bar, for the force-velocity profile. */
 export type LoadedJump = FvJump & { id: number; session_id: string; started_at: string };
@@ -23,8 +25,10 @@ export async function listLoadedJumps(db: SQLiteDatabase, athleteId: number): Pr
 }
 
 export async function addLoadedJump(db: SQLiteDatabase, athleteId: number, sessionId: string, loadKg: number, heightCm: number): Promise<number> {
-  await ensureSession(db, sessionId, athleteId, LOADED_SJ.code);
-  return addTrial(db, { session_id: sessionId, value: heightCm, load_kg: loadKg, detail: { source: 'manual' } });
+  return withWriteTx(db, async () => {
+    await ensureSessionInTx(db, sessionId, athleteId, LOADED_SJ.code);
+    return addTrialInTx(db, { session_id: sessionId, value: heightCm, load_kg: loadKg, detail: { source: 'manual' } });
+  });
 }
 
 /** Sessions with jumps at two or more loads, which is what a force-velocity profile needs, oldest first. */
@@ -51,7 +55,7 @@ export async function listDropJumps(db: SQLiteDatabase, athleteId: number): Prom
     DROP_JUMP.code,
   );
   return rows.map((r) => {
-    const d = (r.detail ? JSON.parse(r.detail) : {}) as { box_cm?: number; contact_ms?: number; height_cm?: number };
+    const d = safeJsonObject<{ box_cm?: number; contact_ms?: number; height_cm?: number }>(r.detail, 'trial', r.id, 'detail');
     return { id: r.id, session_id: r.session_id, started_at: r.started_at, rsi: r.value, boxCm: d.box_cm ?? 0, contactMs: d.contact_ms ?? 0, heightCm: d.height_cm ?? 0 };
   });
 }
@@ -63,11 +67,13 @@ export async function addDropJump(
   sessionId: string,
   jump: { boxCm: number; rsi: number; contactMs: number; heightCm: number; flightS: number },
 ): Promise<number> {
-  await ensureSession(db, sessionId, athleteId, DROP_JUMP.code);
-  return addTrial(db, {
-    session_id: sessionId,
-    value: roundTo(jump.rsi, 2),
-    flight_ms: jump.flightS * 1000,
-    detail: { source: 'manual', box_cm: jump.boxCm, contact_ms: Math.round(jump.contactMs), height_cm: roundTo(jump.heightCm, 1) },
+  return withWriteTx(db, async () => {
+    await ensureSessionInTx(db, sessionId, athleteId, DROP_JUMP.code);
+    return addTrialInTx(db, {
+      session_id: sessionId,
+      value: roundTo(jump.rsi, 2),
+      flight_ms: jump.flightS * 1000,
+      detail: { source: 'manual', box_cm: jump.boxCm, contact_ms: Math.round(jump.contactMs), height_cm: roundTo(jump.heightCm, 1) },
+    });
   });
 }

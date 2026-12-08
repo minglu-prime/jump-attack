@@ -4,13 +4,15 @@ import { pooledWithinSd } from '@/domain/agreement';
 import type { MarkedTrial } from '@/domain/marking';
 import type { MetricDef } from '@/domain/metrics';
 
-import { addTrial, ensureSession, listMetricResults, listSessionValues } from './repo';
+import { safeJsonObject } from './json';
+import { withWriteTx } from './lock';
+import { addTrialInTx, ensureSessionInTx, listMetricResults, listSessionValues } from './repo';
 
 /** The trials of an analysed clip, all or none. */
 export async function saveAnalysedTrials(db: SQLiteDatabase, athleteId: number, sessionId: string, metricCode: string, trials: MarkedTrial[]): Promise<void> {
-  await db.withTransactionAsync(async () => {
-    await ensureSession(db, sessionId, athleteId, metricCode);
-    for (const t of trials) await addTrial(db, { session_id: sessionId, ...t });
+  await withWriteTx(db, async () => {
+    await ensureSessionInTx(db, sessionId, athleteId, metricCode);
+    for (const t of trials) await addTrialInTx(db, { session_id: sessionId, ...t });
   });
 }
 
@@ -37,8 +39,8 @@ export async function analysisHistory(
 }
 
 async function sameBoxHistory(db: SQLiteDatabase, athleteId: number, def: MetricDef, sessionId: string, boxCm: number): Promise<{ previous: number[]; te: number | null }> {
-  const rows = await db.getAllAsync<{ session_id: string; value: number; detail: string | null }>(
-    `SELECT t.session_id, t.value, t.detail FROM trial t JOIN test_session s ON s.id = t.session_id
+  const rows = await db.getAllAsync<{ id: number; session_id: string; value: number; detail: string | null }>(
+    `SELECT t.id, t.session_id, t.value, t.detail FROM trial t JOIN test_session s ON s.id = t.session_id
      WHERE s.athlete_id = ? AND s.metric_code = ? AND s.started_at < COALESCE((SELECT started_at FROM test_session WHERE id = ?), '9999')
      ORDER BY s.started_at, t.id`,
     athleteId,
@@ -47,8 +49,12 @@ async function sameBoxHistory(db: SQLiteDatabase, athleteId: number, def: Metric
   );
   const bySession = new Map<string, number[]>();
   for (const r of rows) {
-    if (r.session_id === sessionId || (r.detail ? JSON.parse(r.detail).box_cm : undefined) !== boxCm) continue;
-    bySession.set(r.session_id, [...(bySession.get(r.session_id) ?? []), r.value]);
+    if (r.session_id === sessionId) continue;
+    const detail = r.detail ? safeJsonObject<{ box_cm?: unknown }>(r.detail, 'trial', r.id, 'detail') : null;
+    if (detail?.box_cm !== boxCm) continue;
+    const list = bySession.get(r.session_id);
+    if (list) list.push(r.value);
+    else bySession.set(r.session_id, [r.value]);
   }
   const groups = [...bySession.values()];
   return { previous: groups.map((v) => (def.lowerIsBetter ? Math.min(...v) : Math.max(...v))), te: pooledWithinSd(groups) };

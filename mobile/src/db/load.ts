@@ -9,11 +9,22 @@ import { METRICS } from '@/domain/metrics';
  */
 export async function listCmjMeans(db: SQLiteDatabase, athleteId: number): Promise<{ session_id: string; started_at: string; best: number }[]> {
   return db.getAllAsync(
-    `SELECT s.id AS session_id, s.started_at, AVG(t.value) AS best
-     FROM test_session s
-     JOIN (SELECT session_id, value, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY value DESC) AS rank FROM trial) t ON t.session_id = s.id
-     WHERE s.athlete_id = ? AND s.metric_code = 'cmj' AND t.rank <= 3
-     GROUP BY s.id ORDER BY s.started_at`,
+    `WITH filtered AS (
+       SELECT id, started_at
+       FROM test_session
+       WHERE athlete_id = ? AND metric_code = 'cmj'
+     ),
+     ranked AS (
+       SELECT f.id AS session_id, f.started_at, t.value,
+              ROW_NUMBER() OVER (PARTITION BY t.session_id ORDER BY t.value DESC) AS rank
+       FROM filtered f
+       JOIN trial t ON t.session_id = f.id
+     )
+     SELECT session_id, started_at, AVG(value) AS best
+     FROM ranked
+     WHERE rank <= 3
+     GROUP BY session_id
+     ORDER BY started_at`,
     athleteId,
   );
 }

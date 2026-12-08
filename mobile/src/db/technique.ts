@@ -4,7 +4,9 @@ import { toISODate } from '@/domain/dates';
 import { APPROACH_TOUCH } from '@/domain/metrics';
 import type { Markers, Measured, MetricKey, QualityFlag, TechniqueResult } from '@/domain/technique';
 
-import { addTrial, deleteTrial, ensureSession, listMetricResults } from './repo';
+import { safeJsonObject } from './json';
+import { withWriteTx } from './lock';
+import { addTrialInTx, deleteTrial, ensureSessionInTx, listMetricResults } from './repo';
 
 /**
  * Run-up jump technique takes (domain/technique.ts), one trial each under their own test code: the trial's value is
@@ -48,16 +50,18 @@ export async function addTechniqueTake(
   t: { sessionId: string; result: TechniqueResult; captureFps: number; source: TechniqueSource; markers: Markers | null; videoUri?: string | null },
 ): Promise<number> {
   const r = t.result;
-  await ensureSession(db, t.sessionId, athleteId, TECHNIQUE_CODE);
   const detail: Detail = { v: 1, source: t.source, style: r.style, metrics: r.metrics, flags: r.flags, events: r.events, scale: r.scale, markers: t.markers };
-  return addTrial(db, {
-    session_id: t.sessionId,
-    value: r.metrics.vz?.value ?? 0,
-    fps: t.captureFps,
-    takeoff_frame: r.events.takeoff,
-    landing_frame: r.events.landing,
-    video_uri: t.videoUri ?? null,
-    detail,
+  return withWriteTx(db, async () => {
+    await ensureSessionInTx(db, t.sessionId, athleteId, TECHNIQUE_CODE);
+    return addTrialInTx(db, {
+      session_id: t.sessionId,
+      value: r.metrics.vz?.value ?? 0,
+      fps: t.captureFps,
+      takeoff_frame: r.events.takeoff,
+      landing_frame: r.events.landing,
+      video_uri: t.videoUri ?? null,
+      detail,
+    });
   });
 }
 
@@ -72,10 +76,15 @@ export async function listTechniqueTakes(db: SQLiteDatabase, athleteId: number):
     TECHNIQUE_CODE,
   );
   return rows.map((r) => {
-    const d = JSON.parse(r.detail) as Detail;
+    const d = safeJsonObject<Detail>(r.detail, 'trial', r.id, 'detail');
+    const rawMetrics = d.metrics && typeof d.metrics === 'object' && !Array.isArray(d.metrics) ? d.metrics : {};
     // JSON saves an endless number as null: a figure without a finite value and error can't be shown, so it is left out.
-    const metrics = Object.fromEntries(Object.entries(d.metrics).filter(([, m]) => m && Number.isFinite(m.value) && Number.isFinite(m.error)));
-    return { id: r.id, sessionId: r.session_id, at: r.created_at, source: d.source, captureFps: r.fps, style: d.style, metrics, flags: d.flags, videoUri: r.video_uri };
+    const metrics = Object.fromEntries(Object.entries(rawMetrics).filter(([, m]) => m && Number.isFinite(m.value) && Number.isFinite(m.error)));
+    const source: TechniqueSource = d.source === 'camera' || d.source === 'import' ? d.source : 'import';
+    const style: TechniqueResult['style'] =
+      d.style && typeof d.style === 'object' && (d.style.kind === 'one' || d.style.kind === 'two') ? d.style : { kind: 'two', foot: null };
+    const flags: QualityFlag[] = Array.isArray(d.flags) ? d.flags : [];
+    return { id: r.id, sessionId: r.session_id, at: r.created_at, source, captureFps: r.fps, style, metrics, flags, videoUri: r.video_uri };
   });
 }
 

@@ -156,6 +156,16 @@ const MIGRATIONS: string[] = [
   -- Planned exercise code to the alternate logged today (JSON object). Empty until a floor swap.
   ALTER TABLE workout ADD COLUMN swaps TEXT NOT NULL DEFAULT '{}';
   `,
+  `
+  -- Covering index for top-3 / CMJ window queries and local-only sync revision tracking (excluded from backups).
+  CREATE INDEX IF NOT EXISTS trial_session_value ON trial(session_id, value DESC, flight_ms);
+  CREATE TABLE IF NOT EXISTS _local_sync_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    dirty_rev INTEGER NOT NULL DEFAULT 0,
+    synced_rev INTEGER NOT NULL DEFAULT -1,
+    last_hash TEXT
+  );
+  `,
 ];
 
 /**
@@ -181,7 +191,9 @@ async function upgrade(db: SQLiteDatabase): Promise<void> {
   // A start that failed earlier can leave the shared connection inside its transaction. Nothing in it was committed,
   // and nothing else uses the database before the upgrade, so ending it loses no data.
   if (await db.isInTransactionAsync()) await db.execAsync('ROLLBACK');
-  await db.execAsync('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  await db.execAsync(
+    'PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;',
+  );
   const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
   let version = row?.user_version ?? 0;
   await repair(db, Math.min(version, MIGRATIONS.length));
@@ -205,8 +217,8 @@ async function repair(db: SQLiteDatabase, applied: number): Promise<void> {
     const created = new Set<string>();
     const todo: string[] = [];
     for (const statement of statements(MIGRATIONS[i])) {
-      const table = /^CREATE TABLE (\w+)/i.exec(statement)?.[1];
-      const index = /^CREATE (?:UNIQUE )?INDEX (\w+)/i.exec(statement)?.[1];
+      const table = /^CREATE TABLE (?:IF NOT EXISTS )?(\w+)/i.exec(statement)?.[1];
+      const index = /^CREATE (?:UNIQUE )?INDEX (?:IF NOT EXISTS )?(\w+)/i.exec(statement)?.[1];
       const column = /^ALTER TABLE (\w+) ADD COLUMN (\w+)/i.exec(statement);
       const insert = /^INSERT INTO (\w+)/i.exec(statement)?.[1];
       let missing: boolean;

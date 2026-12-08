@@ -5,7 +5,9 @@ import { daysBetween, toISODate, type ISODate } from '@/domain/dates';
 import { SQUAT_1RM } from '@/domain/metrics';
 import { checkedOneRm, MVT, type LvProfile, type OneRmProblem } from '@/domain/vbt';
 
-import { addTrial, ensureSession, listSessionResults } from './repo';
+import { safeJsonObject } from './json';
+import { withWriteTx } from './lock';
+import { addTrialInTx, ensureSessionInTx, listSessionResults } from './repo';
 
 /** One logged VBT set: a trial whose value is the mean velocity. */
 export type VbtSet = {
@@ -41,7 +43,7 @@ export async function listVbtSets(db: SQLiteDatabase, athleteId: number, code: s
     code,
   );
   return rows.map((r) => {
-    const detail: VbtDetail = r.detail ? (JSON.parse(r.detail) as VbtDetail) : {};
+    const detail = safeJsonObject<VbtDetail>(r.detail, 'trial', r.id, 'detail');
     return {
       id: r.id,
       session_id: r.session_id,
@@ -86,7 +88,7 @@ export async function getVbtTrial(db: SQLiteDatabase, trialId: number): Promise<
     trialId,
   );
   if (!row) return null;
-  const detail: VbtDetail = row.detail ? (JSON.parse(row.detail) as VbtDetail) : {};
+  const detail = safeJsonObject<VbtDetail>(row.detail, 'trial', row.id, 'detail');
   return {
     id: row.id,
     sessionId: row.session_id,
@@ -122,22 +124,24 @@ export async function addVbtSet(
     track?: PackedTrack;
   },
 ): Promise<number> {
-  await ensureSession(db, sessionId, athleteId, code);
-  return addTrial(db, {
-    session_id: sessionId,
-    value: set.v,
-    load_kg: set.load,
-    video_uri: set.videoUri,
-    detail: {
-      source: set.source,
-      ...(set.reps != null ? { reps: set.reps } : {}),
-      ...(set.romCm != null ? { rom_cm: set.romCm } : {}),
-      ...(set.repV ? { rep_v: set.repV } : {}),
-      ...(set.repMpv ? { rep_mpv: set.repMpv } : {}),
-      ...(set.peakV != null ? { peak_v: set.peakV } : {}),
-      ...(set.plateCm != null ? { plate_cm: set.plateCm } : {}),
-      ...(set.track ? { track: set.track } : {}),
-    },
+  return withWriteTx(db, async () => {
+    await ensureSessionInTx(db, sessionId, athleteId, code);
+    return addTrialInTx(db, {
+      session_id: sessionId,
+      value: set.v,
+      load_kg: set.load,
+      video_uri: set.videoUri,
+      detail: {
+        source: set.source,
+        ...(set.reps != null ? { reps: set.reps } : {}),
+        ...(set.romCm != null ? { rom_cm: set.romCm } : {}),
+        ...(set.repV ? { rep_v: set.repV } : {}),
+        ...(set.repMpv ? { rep_mpv: set.repMpv } : {}),
+        ...(set.peakV != null ? { peak_v: set.peakV } : {}),
+        ...(set.plateCm != null ? { plate_cm: set.plateCm } : {}),
+        ...(set.track ? { track: set.track } : {}),
+      },
+    });
   });
 }
 
@@ -179,8 +183,10 @@ export async function listTested1rm(db: SQLiteDatabase, athleteId: number): Prom
 }
 
 export async function addTested1rm(db: SQLiteDatabase, athleteId: number, sessionId: string, kg: number): Promise<void> {
-  await ensureSession(db, sessionId, athleteId, SQUAT_1RM.code);
-  await addTrial(db, { session_id: sessionId, value: kg, detail: { source: 'tested' } });
+  await withWriteTx(db, async () => {
+    await ensureSessionInTx(db, sessionId, athleteId, SQUAT_1RM.code);
+    await addTrialInTx(db, { session_id: sessionId, value: kg, detail: { source: 'tested' } });
+  });
 }
 
 /** A lifted 1RM older than this no longer stands in for today's strength. */

@@ -2,7 +2,8 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 
 import type { Ball, DunkAttempt, Outcome } from '@/domain/dunkAttempts';
 
-import { deleteTrial } from './repo';
+import { withWriteTx } from './lock';
+import { deleteTrialInTx } from './repo';
 
 type Row = { id: number; at: string; rim_cm: number; ball: Ball; outcome: Outcome; trial_id: number | null; video_uri: string | null };
 
@@ -32,13 +33,17 @@ export async function addDunkAttempt(
     cols.push('at');
     values.push(a.at);
   }
-  const r = await db.runAsync(`INSERT INTO dunk_attempt (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, values);
-  return r.lastInsertRowId;
+  return withWriteTx(db, async () => {
+    const r = await db.runAsync(`INSERT INTO dunk_attempt (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, values);
+    return r.lastInsertRowId;
+  });
 }
 
 /** Deletes an attempt and its take-off analysis; its video goes with the next prune (media/takes.ts). */
 export async function deleteDunkAttempt(db: SQLiteDatabase, id: number): Promise<void> {
-  const row = await db.getFirstAsync<{ trial_id: number | null }>('SELECT trial_id FROM dunk_attempt WHERE id = ?', id);
-  await db.runAsync('DELETE FROM dunk_attempt WHERE id = ?', id);
-  if (row?.trial_id != null) await deleteTrial(db, row.trial_id);
+  await withWriteTx(db, async () => {
+    const row = await db.getFirstAsync<{ trial_id: number | null }>('SELECT trial_id FROM dunk_attempt WHERE id = ?', id);
+    await db.runAsync('DELETE FROM dunk_attempt WHERE id = ?', id);
+    if (row?.trial_id != null) await deleteTrialInTx(db, row.trial_id);
+  });
 }
