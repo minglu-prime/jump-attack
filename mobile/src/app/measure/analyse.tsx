@@ -1,4 +1,5 @@
 import { useEventListener } from 'expo';
+import { useKeepAwake } from 'expo-keep-awake';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useVideoPlayer, VideoView, type VideoPlayer, type VideoThumbnail } from 'expo-video';
@@ -55,6 +56,12 @@ const PROBLEMS: Record<Problem, { what: string; advice: string }> = localized({
 
 type Phase = { name: 'setup' } | { name: 'running'; done: number; total: number; label: string } | { name: 'done' } | { name: 'failed'; problem: Problem };
 
+/** Keeps the screen on while analysis is running so Auto-Lock doesn't terminate the hidden WebView mid-read. */
+function StayAwake() {
+  useKeepAwake('measure-analyse');
+  return null;
+}
+
 /**
  * Analyses a jump clip the way Arcus does: the athlete picks the part of the clip to look at and taps themselves, the
  * app finds every jump in it (domain/autoMark), works out each one's numbers with their error (domain/jumpAnalysis),
@@ -76,7 +83,9 @@ export default function Analyse() {
   const poseReader = useRef<PoseReaderHandle>(null);
   const [posing, setPosing] = useState(false);
   const [poseShown, setPoseShown] = useState(false);
+  const [poseError, setPoseError] = useState<string | null>(null);
   const poseMounted = useRef<(() => void) | null>(null);
+  const analysingRef = useRef(false);
 
   const [duration, setDuration] = useState(0);
   const [detectedFps, setDetectedFps] = useState<number | null>(null);
@@ -276,7 +285,9 @@ export default function Analyse() {
   }
 
   async function analyse() {
-    if (!clip || !reader.current || !kind) return;
+    if (analysingRef.current || !clip || !reader.current || !kind) return;
+    analysingRef.current = true;
+    setPoseError(null);
     setArmed(null);
     const video = { width: clip.width, height: clip.height, frames: total, captureFps: fps };
     const opts: CoarseOptions = { range: span, ...(target ? { target } : {}), rebound: kind === 'repeat' };
@@ -334,6 +345,8 @@ export default function Analyse() {
     } catch {
       nextLayout();
       setPhase({ name: 'failed', problem: 'error' });
+    } finally {
+      analysingRef.current = false;
     }
   }
 
@@ -396,6 +409,7 @@ export default function Analyse() {
 
   return (
     <SafeAreaView style={styles.screen} edges={['bottom']}>
+      {running && <StayAwake />}
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.video} onLayout={(e: LayoutChangeEvent) => setView({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>
           <VideoView player={player} nativeControls={false} contentFit="contain" style={VIDEO_FILL} />
@@ -404,10 +418,19 @@ export default function Analyse() {
             <FrameReader ref={reader} uri={params.uri} fileFps={fileFps} onReady={setClip} onError={() => setPhase((p) => (p.name === 'done' ? p : { name: 'failed', problem: 'error' }))} style={StyleSheet.absoluteFill} />
           </View>
           {posing && (
-            // Over the frame page while it reads, showing each frame with the athlete's skeleton. Its failures reach the
-            // analysis through the read that fails.
+            // Over the frame page while it reads, showing each frame with the athlete's skeleton.
             <View style={[StyleSheet.absoluteFill, { opacity: running && poseShown ? 1 : 0.01 }]} pointerEvents="none">
-              <PoseReader ref={poseReader} uri={params.uri} fileFps={fileFps} onReady={() => {}} onError={() => {}} style={StyleSheet.absoluteFill} />
+              <PoseReader
+                ref={poseReader}
+                uri={params.uri}
+                fileFps={fileFps}
+                onReady={() => {}}
+                onError={(message) => {
+                  console.warn('PoseReader error:', message);
+                  setPoseError(message);
+                }}
+                style={StyleSheet.absoluteFill}
+              />
             </View>
           )}
           {phase.name === 'setup' && (
@@ -479,6 +502,7 @@ export default function Analyse() {
           <FadeIn style={styles.card}>
             <Text style={styles.cardTitle}>{PROBLEMS[phase.problem].what}</Text>
             <Text style={styles.muted}>{tr('建议：{advice}', { advice: PROBLEMS[phase.problem].advice })}</Text>
+            {poseError && <Text style={styles.warn}>{poseError}</Text>}
           </FadeIn>
         )}
 

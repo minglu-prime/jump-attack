@@ -1,4 +1,5 @@
 // The web database can be open in one tab at a time, so a second tab waits for its turn instead of failing to open.
+import { Platform } from 'react-native';
 import { act, create } from 'react-test-renderer';
 
 import { holdDatabase, useDatabaseTurn } from '../databaseTurn';
@@ -67,5 +68,115 @@ describe('useDatabaseTurn', () => {
     });
     expect(turn).toBe('mine');
     expect(whenMine).not.toHaveBeenCalled();
+  });
+
+  describe('on web in restricted browsers (no white-screen hang)', () => {
+    const origOS = Platform.OS;
+    const origWorker = (globalThis as Record<string, unknown>).Worker;
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const origLocksDesc = Object.getOwnPropertyDescriptor(globalThis.navigator ?? {}, 'locks');
+
+    beforeEach(() => {
+      (Platform as { OS: string }).OS = 'web';
+      URL.createObjectURL = jest.fn(() => 'blob:test');
+      URL.revokeObjectURL = jest.fn();
+      if (globalThis.navigator) {
+        Object.defineProperty(globalThis.navigator, 'locks', { value: locks(true).manager, configurable: true });
+      }
+    });
+
+    afterEach(() => {
+      (Platform as { OS: string }).OS = origOS;
+      (globalThis as Record<string, unknown>).Worker = origWorker;
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      if (globalThis.navigator) {
+        if (origLocksDesc) Object.defineProperty(globalThis.navigator, 'locks', origLocksDesc);
+        else delete (globalThis.navigator as unknown as Record<string, unknown>).locks;
+      }
+      jest.useRealTimers();
+    });
+
+    it('still transitions to mine when new Worker() throws synchronously (e.g. strict CSP / WeChat)', async () => {
+      const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      (globalThis as Record<string, unknown>).Worker = jest.fn(() => {
+        throw new Error('SecurityError: Worker blocked');
+      });
+      const whenMine = jest.fn(async () => {});
+      let turn = '';
+      function Probe() {
+        turn = useDatabaseTurn(whenMine);
+        return null;
+      }
+      await act(async () => {
+        create(<Probe />);
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(whenMine).toHaveBeenCalledTimes(1);
+      expect(turn).toBe('mine');
+      expect(errSpy).toHaveBeenCalled();
+      errSpy.mockRestore();
+    });
+
+    it('times out a hung slot-cleanup worker after 3s and transitions to mine', async () => {
+      jest.useFakeTimers();
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const terminate = jest.fn();
+      (globalThis as Record<string, unknown>).Worker = jest.fn(() => ({
+        postMessage: jest.fn(),
+        terminate,
+        onmessage: null,
+        onerror: null,
+      }));
+      const whenMine = jest.fn(async () => {});
+      let turn = '';
+      function Probe() {
+        turn = useDatabaseTurn(whenMine);
+        return null;
+      }
+      await act(async () => {
+        create(<Probe />);
+      });
+      expect(turn).toBe('asking');
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3100);
+      });
+      expect(terminate).toHaveBeenCalledTimes(1);
+      expect(whenMine).toHaveBeenCalledTimes(1);
+      expect(turn).toBe('mine');
+      expect(warnSpy).toHaveBeenCalled();
+      warnSpy.mockRestore();
+    });
+
+    it('catches whenMine rejections and still transitions to mine instead of white-screening', async () => {
+      const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      (globalThis as Record<string, unknown>).Worker = jest.fn(() => {
+        const w: Record<string, any> = {
+          terminate: jest.fn(),
+          postMessage: () => Promise.resolve().then(() => w.onmessage?.({ data: 0 })),
+        };
+        return w;
+      });
+      const whenMine = jest.fn(async () => {
+        throw new Error('kv-store failed');
+      });
+      let turn = '';
+      function Probe() {
+        turn = useDatabaseTurn(whenMine);
+        return null;
+      }
+      await act(async () => {
+        create(<Probe />);
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(turn).toBe('mine');
+      expect(errSpy).toHaveBeenCalled();
+      errSpy.mockRestore();
+    });
   });
 });

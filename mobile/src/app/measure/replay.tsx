@@ -24,10 +24,15 @@ import { colors, radius } from '@/theme';
 
 type Web = WebView<Record<never, never>>;
 
+/** Room kept free on disk while exporting so iOS append never crashes on a full phone. */
+const RESERVE_BYTES = 50e6;
+/** Circuit breaker: stop reloading after this many crashes to avoid infinite reload loops. */
+const MAX_RELOADS = 2;
+
 type Msg =
   | { type: 'ready' }
   | { type: 'progress'; done: number; total: number }
-  | { type: 'file'; mime: string; part: number; parts: number; data: string }
+  | { type: 'file'; mime: string; part: number; parts: number; data: string; totalBytes?: number }
   | { type: 'cancelled' }
   | { type: 'unsupported' }
   | { type: 'error'; message: string };
@@ -111,7 +116,11 @@ export default function Replay() {
   const kind = def ? analysisKindFor(def) : null;
   const web = useRef<Web>(null);
   const file = useRef<File | null>(null);
+  const writeQueue = useRef<Promise<void>>(Promise.resolve());
+  const exportFailed = useRef(false);
+  const reloadCountRef = useRef(0);
   const [stage, setStage] = useState<{ page: string; dir: string } | null>(null);
+  const [crashedOut, setCrashedOut] = useState(false);
   // A problem that `retry` allows: the export can be tried again (the page itself still works).
   const [state, setState] = useState<{ name: 'loading' | 'ready' | 'sharing' } | { name: 'exporting'; done: number; total: number } | { name: 'problem'; text: string; retry?: boolean }>({
     name: 'loading',
@@ -185,10 +194,12 @@ export default function Replay() {
     if (!config) return;
     let gone = false;
     let dir: string | null = null;
+    reloadCountRef.current = 0;
     stageForGrabbing(params.uri, (video) => replayHtml({ ...config, video }))
       .then((s) => {
         if (gone) return unstage(s.dir);
         dir = s.dir;
+        setCrashedOut(false);
         setStage(s);
       })
       .catch(() => !gone && setState({ name: 'problem', text: tr('视频打不开') }));
@@ -201,6 +212,13 @@ export default function Replay() {
   const call = (js: string) => web.current?.injectJavaScript(`${js}; true;`);
 
   function startExport() {
+    if (crashedOut) return;
+    const free = Paths.availableDiskSpace;
+    if (free != null && free < RESERVE_BYTES) {
+      setState({ name: 'problem', text: tr('导出失败：{p}', { p: tr('手机存储空间不够了') }), retry: true });
+      return;
+    }
+    exportFailed.current = false;
     setState({ name: 'exporting', done: 0, total: 1 });
     call('window.replay.exportVideo()');
   }
@@ -215,15 +233,23 @@ export default function Replay() {
     file.current = null;
   }
 
-  /** iOS ended the page (memory, or the app in the background): load it again, and say what happened to an export. */
+  /** iOS/Android ended the page (memory, or the app in the background): reload up to MAX_RELOADS times, then degrade cleanly. */
   function died() {
-    const exporting = state.name === 'exporting';
+    const exporting = state.name === 'exporting' || state.name === 'sharing';
+    exportFailed.current = true;
     dropFile();
+    if (reloadCountRef.current >= MAX_RELOADS) {
+      setCrashedOut(true);
+      // i18n-ignore
+      setState({ name: 'problem', text: tr('回放页面反复中断，请返回重试或换一段视频。') });
+      return;
+    }
+    reloadCountRef.current += 1;
     setState(exporting ? { name: 'problem', text: tr('导出中断：手机把回放页面关掉了，页面重新加载后可以再导出一次。'), retry: true } : { name: 'loading' });
     web.current?.reload();
   }
 
-  async function onMessage(e: WebViewMessageEvent) {
+  function onMessage(e: WebViewMessageEvent): Promise<void> | void {
     let m: Msg;
     try {
       m = JSON.parse(e.nativeEvent.data);
@@ -232,41 +258,79 @@ export default function Replay() {
     }
     if (m.type === 'ready') {
       setState({ name: 'ready' });
-      return call('window.replay.play()');
+      call('window.replay.play()');
+      return;
     }
-    if (m.type === 'progress') return setState({ name: 'exporting', done: m.done, total: m.total });
-    if (m.type === 'cancelled') return setState({ name: 'ready' });
-    if (m.type === 'unsupported') return setState({ name: 'problem', text: tr('这台手机的系统录不了这个画面。可以点「再放一次」，用系统录屏录下来。') });
-    if (m.type === 'error') return setState({ name: 'problem', text: tr('出错了：{message}', { message: m.message }), retry: true });
-    // The video arrives in parts, each written as it comes: base64 to bytes, no copy of the whole video in memory.
-    const mp4 = m.mime.includes('mp4');
-    try {
-      if (m.part === 0) {
-        file.current = new File(Paths.cache, `jump-attack-${params.metric}-${Date.now()}.${mp4 ? 'mp4' : 'webm'}`);
-        file.current.create({ overwrite: true });
-      }
-      if (!file.current) return;
-      file.current.write(m.data, m.part === 0 ? { encoding: 'base64' } : { encoding: 'base64', append: true });
-    } catch (err) {
-      dropFile();
-      return setState({ name: 'problem', text: tr('导出失败：{p}', { p: err instanceof Error ? err.message : String(err) }), retry: true });
+    if (m.type === 'progress') {
+      setState({ name: 'exporting', done: m.done, total: m.total });
+      return;
     }
-    if (m.part < m.parts - 1) return;
-    setState({ name: 'sharing' });
-    try {
-      await Sharing.shareAsync(file.current.uri, { mimeType: mp4 ? 'video/mp4' : 'video/webm', UTI: mp4 ? 'public.mpeg-4' : 'org.webmproject.webm', dialogTitle: tr('保存或分享视频') });
+    if (m.type === 'cancelled') {
       setState({ name: 'ready' });
-    } catch (err) {
-      setState({ name: 'problem', text: tr('分享失败：{p}', { p: err instanceof Error ? err.message : String(err) }), retry: true });
-    } finally {
-      dropFile();
+      return;
     }
+    if (m.type === 'unsupported') {
+      setState({ name: 'problem', text: tr('这台手机的系统录不了这个画面。可以点「再放一次」，用系统录屏录下来。') });
+      return;
+    }
+    if (m.type === 'error') {
+      setState({ name: 'problem', text: tr('出错了：{message}', { message: m.message }), retry: true });
+      return;
+    }
+
+    const partMsg = m;
+    // The video arrives in parts, written strictly sequentially with await + ack so chunks never race or get deleted early.
+    const nextTask = writeQueue.current.then(async () => {
+      if (partMsg.part === 0) exportFailed.current = false;
+      if (exportFailed.current) {
+        call(`window.replay?.ack(${partMsg.part}, false)`);
+        return;
+      }
+      const mp4 = partMsg.mime.includes('mp4');
+      try {
+        const free = Paths.availableDiskSpace;
+        const needed = partMsg.part === 0 && partMsg.totalBytes != null ? partMsg.totalBytes : Math.ceil(partMsg.data.length * 0.75);
+        if (free != null && free < needed + RESERVE_BYTES) {
+          throw new Error(tr('手机存储空间不够了'));
+        }
+        if (partMsg.part === 0) {
+          file.current = new File(Paths.cache, `jump-attack-${params.metric}-${Date.now()}.${mp4 ? 'mp4' : 'webm'}`);
+          file.current.create({ overwrite: true });
+        }
+        if (!file.current) {
+          call(`window.replay?.ack(${partMsg.part}, false)`);
+          return;
+        }
+        await file.current.write(partMsg.data, partMsg.part === 0 ? { encoding: 'base64' } : { encoding: 'base64', append: true });
+        call(`window.replay?.ack(${partMsg.part}, true)`);
+      } catch (err) {
+        exportFailed.current = true;
+        dropFile();
+        call(`window.replay?.ack(${partMsg.part}, false)`);
+        setState({ name: 'problem', text: tr('导出失败：{p}', { p: err instanceof Error ? err.message : String(err) }), retry: true });
+        return;
+      }
+      if (partMsg.part < partMsg.parts - 1) return;
+      setState({ name: 'sharing' });
+      try {
+        await Sharing.shareAsync(file.current.uri, { mimeType: mp4 ? 'video/mp4' : 'video/webm', UTI: mp4 ? 'public.mpeg-4' : 'org.webmproject.webm', dialogTitle: tr('保存或分享视频') });
+        setState({ name: 'ready' });
+      } catch (err) {
+        setState({ name: 'problem', text: tr('分享失败：{p}', { p: err instanceof Error ? err.message : String(err) }), retry: true });
+      } finally {
+        dropFile();
+      }
+    });
+    writeQueue.current = nextTask.catch((err) => {
+      console.error('Replay export write queue error:', err);
+    });
+    return nextTask;
   }
 
   if (!def || !kind) return <Empty title={tr('这个项目不能回放')} />;
   if (!analysis || !timing) return <Empty title={tr('回放链接里的数据不完整，回上一页重新分析。')} />;
   const exporting = state.name === 'exporting';
-  const canExport = state.name === 'ready' || (state.name === 'problem' && state.retry === true);
+  const canExport = !crashedOut && (state.name === 'ready' || (state.name === 'problem' && state.retry === true));
 
   return (
     <SafeAreaView style={styles.screen} edges={['bottom']}>
@@ -274,7 +338,7 @@ export default function Replay() {
         {phases.name === 'reading' && (
           <PoseReader ref={pose} uri={params.uri} fileFps={timing.fileFps} onReady={readPhases} onError={() => settle(null, tr('骨架识别没能启动，这次导出不标离心和向心。'))} style={StyleSheet.absoluteFill} />
         )}
-        {stage && phases.name === 'settled' && (
+        {stage && phases.name === 'settled' && !crashedOut && (
           <WebView<Record<never, never>>
             ref={web}
             source={{ uri: stage.page }}
