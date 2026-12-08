@@ -5,7 +5,7 @@ import { Alert, Text, TextInput, type AlertButton } from 'react-native';
 import { migrate } from '@/db/migrations';
 import { addTrial, createAthlete, ensureSession, getAthlete, listAthletes, listTrials } from '@/db/repo';
 import { openMemoryDb } from '@/db/testing/memoryDb';
-import { deleteSavedVideos } from '@/media/videos';
+import { deleteSavedVideos, savedVideos } from '@/media/videos';
 import { AthleteProvider } from '@/state/athlete';
 
 import Me from '../(tabs)/me';
@@ -191,4 +191,72 @@ describe('saving the profile', () => {
     expect(button(r).props.disabled).toBe(false);
     spy.mockRestore();
   });
+});
+
+it('catches errors and releases locks in add athlete and clearing old videos', async () => {
+  const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  const alerts: { title: string; buttons?: AlertButton[] }[] = [];
+  const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation((title, _m, buttons) => {
+    alerts.push({ title: title ?? '', buttons });
+  });
+
+  const repo = jest.requireActual('@/db/repo');
+  const createSpy = jest.spyOn(repo, 'createAthlete').mockRejectedValueOnce(new Error('sqlite locked'));
+
+  const r = await render();
+  await type(r.root, '新运动员的名字', '小张');
+  await act(async () => pressable(r.root, '添加').props.onPress());
+  expect(alerts.some((a) => a.title === '保存失败')).toBe(true);
+
+  // Lock was released in finally so retry succeeds.
+  await act(async () => pressable(r.root, '添加').props.onPress());
+  expect((await listAthletes(mockDb)).some((a) => a.name === '小张')).toBe(true);
+
+  // OldVideos deletion failure alerts the user and keeps the stored count intact.
+  alerts.length = 0;
+  (deleteSavedVideos as jest.Mock).mockRejectedValueOnce(new Error('permission denied'));
+  await act(async () => pressable(r.root, '清理旧录像').props.onPress());
+  const confirm = alerts.find((a) => a.title === '清理旧录像？')?.buttons?.find((b) => b.style === 'destructive')?.onPress;
+  await act(async () => {
+    await confirm?.();
+  });
+  expect(alerts.some((a) => a.title === '出错了')).toBe(true);
+  expect(texts(r.root)).toContain('3 段旧录像，共 94 MB');
+
+  createSpy.mockRestore();
+  alertSpy.mockRestore();
+  errSpy.mockRestore();
+});
+
+it('passes active VBT video URIs to savedVideos and deleteSavedVideos so legacy cleanup never deletes VBT replays', async () => {
+  const vbtUri = 'file:///Documents/videos/vbt-keep.mp4';
+  const cmjUri = 'file:///Documents/videos/cmj-old.mov';
+  await ensureSession(mockDb, 'vbt-keep', 1, 'vbt_squat');
+  await addTrial(mockDb, { session_id: 'vbt-keep', value: 0.72, load_kg: 100, video_uri: vbtUri });
+  await ensureSession(mockDb, 'cmj-old', 1, 'cmj');
+  await addTrial(mockDb, { session_id: 'cmj-old', value: 41, video_uri: cmjUri });
+
+  (savedVideos as jest.Mock).mockClear();
+  (deleteSavedVideos as jest.Mock).mockClear();
+
+  const r = await render();
+  expect(savedVideos).toHaveBeenCalledTimes(1);
+  const readKeep = (savedVideos as jest.Mock).mock.calls[0][0] as ReadonlySet<string>;
+  expect(readKeep).toBeInstanceOf(Set);
+  expect(readKeep.has(vbtUri)).toBe(true);
+  expect(readKeep.has(cmjUri)).toBe(false);
+
+  const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation((_t, _m, buttons?: AlertButton[]) => {
+    buttons?.find((b) => b.style === 'destructive')?.onPress?.();
+  });
+  await act(async () => pressable(r.root, '清理旧录像').props.onPress());
+  await act(async () => {});
+
+  expect(deleteSavedVideos).toHaveBeenCalledTimes(1);
+  const deleteKeep = (deleteSavedVideos as jest.Mock).mock.calls[0][0] as ReadonlySet<string>;
+  expect(deleteKeep).toBeInstanceOf(Set);
+  expect(deleteKeep.has(vbtUri)).toBe(true);
+  expect((await listTrials(mockDb, 'vbt-keep'))[0].video_uri).toBe(vbtUri);
+  expect((await listTrials(mockDb, 'cmj-old'))[0].video_uri).toBeNull();
+  alertSpy.mockRestore();
 });

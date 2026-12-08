@@ -2,7 +2,7 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { enterDemoMode } from '@/state/demoMode';
-import { useOptionalSync } from '@/state/sync';
+import { useSyncEpoch } from '@/state/sync';
 import { isDemoLinkPending, markDemoLink, stripDemoQuery, urlWantsDemo } from '@/web/demoQuery';
 
 /**
@@ -11,7 +11,7 @@ import { isDemoLinkPending, markDemoLink, stripDemoQuery, urlWantsDemo } from '@
  */
 export function DemoGate({ children }: { children: ReactNode }) {
   const db = useSQLiteContext();
-  const epoch = useOptionalSync()?.epoch ?? 0;
+  const epoch = useSyncEpoch();
   const [doneEpoch, setDoneEpoch] = useState<number | null>(() => (!urlWantsDemo() && !isDemoLinkPending() ? epoch : null));
   const ready = doneEpoch === epoch || (epoch > 0 && !isDemoLinkPending());
 

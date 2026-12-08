@@ -2,7 +2,7 @@ import { useFonts } from 'expo-font';
 import { DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import { SQLiteProvider } from 'expo-sqlite';
 import { StatusBar } from 'expo-status-bar';
-import { Fragment } from 'react';
+import { Fragment, useCallback, type ReactElement } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 
 import { DemoGate } from '@/components/DemoGate';
@@ -12,7 +12,7 @@ import { migrate } from '@/db/migrations';
 import { tr } from '@/i18n';
 import { AthleteProvider } from '@/state/athlete';
 import { initLanguage, LangProvider, loadLanguage, useLang } from '@/state/lang';
-import { SyncProvider, useSync } from '@/state/sync';
+import { SyncProvider, useSyncEpoch } from '@/state/sync';
 import { colors, fonts } from '@/theme';
 import { useDatabaseTurn } from '@/web/databaseTurn';
 import { setupWeb, webDatabaseBlocked } from '@/web/setup';
@@ -72,25 +72,27 @@ export default function RootLayout() {
   );
 }
 
+const STACK_SCREEN_OPTIONS = {
+  headerStyle: { backgroundColor: colors.bg },
+  headerTintColor: colors.text,
+  headerShadowVisible: false,
+  headerBackButtonDisplayMode: 'minimal' as const,
+  contentStyle: { backgroundColor: colors.bg },
+};
+
 /** The screens, rendered inside LangProvider so a language switch rebuilds their titles too. */
 function RootStack() {
-  const { epoch } = useSync();
+  const epoch = useSyncEpoch();
   const { lang } = useLang();
+  const screenLayout = useCallback(
+    ({ route, children }: { route: { name: string }; children: ReactElement }) =>
+      route.name === '(tabs)' ? children : <Fragment key={`${epoch}:${lang}`}>{children}</Fragment>,
+    [epoch, lang],
+  );
   return (
     <>
       <StatusBar style="dark" />
-      <Stack
-        screenLayout={({ route, children }) =>
-          route.name === '(tabs)' ? children : <Fragment key={`${epoch}:${lang}`}>{children}</Fragment>
-        }
-        screenOptions={{
-          headerStyle: { backgroundColor: colors.bg },
-          headerTintColor: colors.text,
-          headerShadowVisible: false,
-          headerBackButtonDisplayMode: 'minimal',
-          contentStyle: { backgroundColor: colors.bg },
-        }}
-      >
+      <Stack screenLayout={screenLayout} screenOptions={STACK_SCREEN_OPTIONS}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="conditioning/index" options={{ title: tr('体能耐力') }} />
         <Stack.Screen name="conditioning/yoyo" options={{ title: 'Yo-Yo IR1' }} />

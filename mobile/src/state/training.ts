@@ -5,7 +5,17 @@ import { listCmjMeans, listVideoCmjSessions } from '@/db/load';
 import { listPain } from '@/db/pain';
 import { listRecoveryDays } from '@/db/recovery';
 import { getActivePlan, listWorkouts, startWorkout, type Plan, type Workout } from '@/db/training';
-import { current1rm, ESTIMATE_MAX_AGE_DAYS, latestOneRm, listVbtSets } from '@/db/vbt';
+import {
+  ESTIMATE_MAX_AGE_DAYS,
+  latestOneRm,
+  listTested1rm,
+  listVbtSets,
+  TESTED_MAX_AGE_DAYS,
+  type Current1rm,
+  type LiftEstimate,
+  type Tested1rm,
+  type VbtSet,
+} from '@/db/vbt';
 import { type Readiness } from '@/domain/assess';
 import { daysBetween, toISODate, type ISODate } from '@/domain/dates';
 import { ladder } from '@/domain/dropJump';
@@ -21,7 +31,7 @@ import {
   type Prescription,
   type SessionTemplate,
 } from '@/domain/plan';
-import { adjustForKnee, kneeStatus, type KneeLight } from '@/domain/pain';
+import { adjustForKnee, kneeStatus, type KneeLight, type PainEntry } from '@/domain/pain';
 import { dayReadiness, fatigueStreak, type DayReadiness } from '@/domain/readiness';
 import { poorDays, readDay, selfSignal, setTarget, type DayInputs, type DayReading, type SetTarget } from '@/domain/target';
 import { getTemplate } from '@/domain/templates';
@@ -65,6 +75,55 @@ export type Day = { state: DayState; block: BlockType | null };
 /** `kg` is the working weight after the day's allowance; `baseKg` the one the 1RM alone calls for. */
 export type LoadSuggestion = SetTarget & { oneRm: number; lift: string; source: 'tested' | 'velocity' };
 
+/** Per-load shared read cache so a single screen load queries vbt_squat, knee_pain, and squat_1rm at most once. */
+export type TrainingReadCache = {
+  vbtSets: (lift: string) => Promise<VbtSet[]>;
+  tested1rm: () => Promise<Tested1rm[]>;
+  pain: () => Promise<PainEntry[]>;
+  latestOneRmFor: (lift: string) => Promise<LiftEstimate | null>;
+};
+
+export function createTrainingReadCache(db: SQLiteDatabase, athleteId: number): TrainingReadCache {
+  const vbt = new Map<string, Promise<VbtSet[]>>();
+  const oneRm = new Map<string, Promise<LiftEstimate | null>>();
+  let tested: Promise<Tested1rm[]> | null = null;
+  let pain: Promise<PainEntry[]> | null = null;
+  const vbtSets = (lift: string) => {
+    let p = vbt.get(lift);
+    if (!p) {
+      p = listVbtSets(db, athleteId, lift);
+      vbt.set(lift, p);
+    }
+    return p;
+  };
+  return {
+    vbtSets,
+    tested1rm: () => (tested ??= listTested1rm(db, athleteId)),
+    pain: () => (pain ??= listPain(db, athleteId)),
+    latestOneRmFor: (lift: string) => {
+      let p = oneRm.get(lift);
+      if (!p) {
+        p = vbtSets(lift).then((sets) => latestOneRm(sets, lift));
+        oneRm.set(lift, p);
+      }
+      return p;
+    },
+  };
+}
+
+async function resolveCurrent1rm(shared: TrainingReadCache, lift: string, date: ISODate): Promise<Current1rm | null> {
+  const local = (at: string) => toISODate(new Date(at));
+  const tested = lift === 'vbt_squat' ? (await shared.tested1rm()).at(-1) : undefined;
+  if (tested && daysBetween(local(tested.at), date) <= TESTED_MAX_AGE_DAYS) {
+    return { kg: tested.kg, source: 'tested', at: local(tested.at) };
+  }
+  const est = await shared.latestOneRmFor(lift);
+  if (est?.oneRm != null && daysBetween(local(est.startedAt), date) <= ESTIMATE_MAX_AGE_DAYS) {
+    return { kg: est.oneRm, source: 'velocity', at: local(est.startedAt) };
+  }
+  return null;
+}
+
 /**
  * Working weights for plan exercises at the share of 1RM that the prescribed reps and RPE call for, then eased
  * for the day's condition with the bar speed to aim for, keyed by exercise code. The 1RM is one the athlete
@@ -77,14 +136,26 @@ export async function loadSuggestions(
   items: Prescription[],
   date: ISODate,
   day: Day = { state: 'unknown', block: null },
+  cache?: TrainingReadCache,
 ): Promise<Record<string, LoadSuggestion>> {
+  const shared = cache ?? createTrainingReadCache(db, athleteId);
+  const lifts = [...new Set(items.map((p) => LOAD_FROM_VBT[p.code]).filter((l): l is string => l != null))];
+  const resolved = new Map<string, { pick: Current1rm; est: LiftEstimate | null }>();
+  await Promise.all(
+    lifts.map(async (lift) => {
+      const pick = await resolveCurrent1rm(shared, lift, date);
+      if (!pick) return;
+      const est = await shared.latestOneRmFor(lift);
+      resolved.set(lift, { pick, est });
+    }),
+  );
   const out: Record<string, LoadSuggestion> = {};
   for (const p of items) {
     const lift = LOAD_FROM_VBT[p.code];
     if (!lift) continue;
-    const pick = await current1rm(db, athleteId, lift, date);
-    if (!pick) continue;
-    const est = latestOneRm(await listVbtSets(db, athleteId, lift), lift);
+    const hit = resolved.get(lift);
+    if (!hit) continue;
+    const { pick, est } = hit;
     const profile = est && daysBetween(toISODate(new Date(est.startedAt)), date) <= ESTIMATE_MAX_AGE_DAYS ? est.profile : null;
     const base = roundLoad(pick.kg * pctOf1rm(p.reps, p.rpe ?? 8));
     out[p.code] = { ...setTarget(base, profile, day.state, day.block), oneRm: pick.kg, lift, source: pick.source };
@@ -96,8 +167,14 @@ export async function loadSuggestions(
  * The tested numbers exercise cues point at (domain/plan.ts personalNote): the best box of the latest drop-jump
  * ladder, and the squat 1RM to load from (see `current1rm`).
  */
-export async function loadPersonalNumbers(db: SQLiteDatabase, athleteId: number, date: ISODate): Promise<PersonalNumbers> {
-  const [drops, squat] = await Promise.all([listDropJumps(db, athleteId), current1rm(db, athleteId, 'vbt_squat', date)]);
+export async function loadPersonalNumbers(
+  db: SQLiteDatabase,
+  athleteId: number,
+  date: ISODate,
+  cache?: TrainingReadCache,
+): Promise<PersonalNumbers> {
+  const shared = cache ?? createTrainingReadCache(db, athleteId);
+  const [drops, squat] = await Promise.all([listDropJumps(db, athleteId), resolveCurrent1rm(shared, 'vbt_squat', date)]);
   const lastLadder = drops.filter((j) => j.session_id === drops.at(-1)?.session_id);
   return { bestBoxCm: ladder(lastLadder).best?.boxCm ?? null, squat1rmKg: squat?.kg ?? null };
 }
@@ -105,11 +182,12 @@ export async function loadPersonalNumbers(db: SQLiteDatabase, athleteId: number,
 /** VBT lifts whose sets double as the strength-day warm-up. */
 export const WARMUP_LIFTS = [...new Set(Object.values(LOAD_FROM_VBT))];
 
-export async function loadDayInputs(db: SQLiteDatabase, athleteId: number): Promise<DayInputs> {
+export async function loadDayInputs(db: SQLiteDatabase, athleteId: number, cache?: TrainingReadCache): Promise<DayInputs> {
+  const shared = cache ?? createTrainingReadCache(db, athleteId);
   const [[cmj, recovery], warmups, pain, loads] = await Promise.all([
     readinessInputs(db, athleteId),
-    Promise.all(WARMUP_LIFTS.map((l) => listVbtSets(db, athleteId, l))),
-    listPain(db, athleteId),
+    Promise.all(WARMUP_LIFTS.map((l) => shared.vbtSets(l))),
+    shared.pain(),
     loadTrainingLoads(db, athleteId),
   ]);
   return { cmj, recovery, warmups: warmups.flat(), pain, loads };
@@ -119,14 +197,21 @@ export async function loadDayInputs(db: SQLiteDatabase, athleteId: number): Prom
  * The day's condition for a workout. A workout that started fatigued stays at least poor, as its cut volume
  * already assumed; a warm-up logged since can only make the day worse.
  */
-export async function loadDay(db: SQLiteDatabase, plan: Plan, date: ISODate, workout?: Workout | null): Promise<Day & DayReading> {
-  const reading = readDay(await loadDayInputs(db, plan.athleteId), date);
+export async function loadDay(
+  db: SQLiteDatabase,
+  plan: Plan,
+  date: ISODate,
+  workout?: Workout | null,
+  cache?: TrainingReadCache,
+): Promise<Day & DayReading> {
+  const reading = readDay(await loadDayInputs(db, plan.athleteId, cache), date);
   const state = worstState(reading.state, workout?.readiness === 'fatigued' ? 'poor' : 'unknown');
   return { ...reading, state, block: blockOn(plan, date) };
 }
 
 /** Days among `dates` the athlete was in poor shape, judged without the metric's own signal. */
 export async function loadPoorDays(db: SQLiteDatabase, athleteId: number, metricCode: string, dates: ISODate[]): Promise<Set<ISODate>> {
+  if (dates.length === 0) return new Set();
   return poorDays(await loadDayInputs(db, athleteId), dates, selfSignal(metricCode, WARMUP_LIFTS));
 }
 

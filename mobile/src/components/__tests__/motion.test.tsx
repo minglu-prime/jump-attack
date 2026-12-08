@@ -109,7 +109,7 @@ describe('one motion language', () => {
   });
 
   it('fades a new state in place, and shows it at once with less motion', async () => {
-    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(false);
+    const querySpy = jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(false);
     const timing = jest.spyOn(Animated, 'timing');
     let r!: ReactTestRenderer;
     await act(async () => {
@@ -122,6 +122,7 @@ describe('one motion language', () => {
     expect(opacityOf(r)).toBe(0);
     expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ duration: motion.swap, easing: ease }));
 
+    querySpy.mockRestore();
     jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
     await act(async () => {
       r = track(
@@ -161,7 +162,7 @@ describe('one motion language', () => {
         </PressScale>,
       );
     });
-    const button = r.root.findAll((n) => n.type !== PressScale && typeof n.props.onPressIn === 'function')[0];
+    const button = r.root.findAll((n) => n.type !== PressScale && typeof n.props?.onPressIn === 'function')[0];
     await act(async () => button.props.onPressIn({}));
     expect(spring).not.toHaveBeenCalled();
     const style = [button.props.style].flat(Infinity).filter(Boolean).reduce((acc: object, s: object) => ({ ...acc, ...s }), {});
@@ -305,7 +306,7 @@ describe('tiered haptics and PressScale options', () => {
         </PressScale>,
       );
     });
-    const button = r.root.findAll((n) => n.type !== PressScale && typeof n.props.onPressIn === 'function')[0];
+    const button = r.root.findAll((n) => n.type !== PressScale && typeof n.props?.onPressIn === 'function')[0];
     await act(async () => button.props.onPressIn({}));
     expect(spring).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 0.94, useNativeDriver: true }));
     await act(async () => button.props.onPress());
@@ -316,18 +317,61 @@ describe('tiered haptics and PressScale options', () => {
 
 describe('ChartMask', () => {
   it('reveals a chart left-to-right on the native driver and skips when Reduce Motion is on', async () => {
-    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(false);
+    const querySpy = jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(false);
     const timing = jest.spyOn(Animated, 'timing');
     await act(async () => {
       track(<ChartMask color="#FFFFFF" active />);
     });
     expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 0, useNativeDriver: true, easing: ease }));
 
+    querySpy.mockRestore();
     jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
     let rReduced!: ReactTestRenderer;
     await act(async () => {
       rReduced = track(<ChartMask color="#FFFFFF" active />);
     });
     expect(rReduced.toJSON()).toBeNull();
+  });
+});
+
+describe('singleton reduce-motion store', () => {
+  it('queries AccessibilityInfo and registers a listener only once when mounting 50 Button and PressScale instances', async () => {
+    const querySpy = jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(false);
+    querySpy.mockClear();
+    let onChanged: ((enabled: boolean) => void) | null = null;
+    const subSpy = jest.spyOn(AccessibilityInfo, 'addEventListener').mockImplementation((event, handler) => {
+      if (event === 'reduceMotionChanged') onChanged = handler as (enabled: boolean) => void;
+      return { remove: jest.fn() } as ReturnType<typeof AccessibilityInfo.addEventListener>;
+    });
+    subSpy.mockClear();
+    const spring = jest.spyOn(Animated, 'spring');
+
+    let r!: ReactTestRenderer;
+    await act(async () => {
+      r = track(
+        <>
+          {Array.from({ length: 25 }, (_, i) => (
+            <Button key={`b-${i}`} label={`按钮 ${i}`} onPress={() => {}} />
+          ))}
+          {Array.from({ length: 25 }, (_, i) => (
+            <PressScale key={`p-${i}`} accessibilityLabel={`点击 ${i}`} onPress={() => {}}>
+              <Text>{`点击 ${i}`}</Text>
+            </PressScale>
+          ))}
+        </>,
+      );
+    });
+
+    expect(querySpy).toHaveBeenCalledTimes(1);
+    expect(subSpy).toHaveBeenCalledTimes(1);
+
+    // Live OS toggle propagates to every mounted instance through the single shared listener.
+    expect(onChanged).not.toBeNull();
+    await act(async () => {
+      onChanged!(true);
+    });
+    const button = r.root.findAll((n) => n.type !== PressScale && typeof n.props?.onPressIn === 'function')[0];
+    await act(async () => button.props.onPressIn({}));
+    expect(spring).not.toHaveBeenCalled();
   });
 });
