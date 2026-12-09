@@ -69,7 +69,6 @@ export function decodePose(values: number[], width: number, height: number): Pos
 }
 
 export const mid = (a: Pt, b: Pt): Pt => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
-const along = (a: Pt, b: Pt, share: number): Pt => ({ x: a.x + (b.x - a.x) * share, y: a.y + (b.y - a.y) * share });
 export const dist = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
 
 /** A segment: its share of body mass, and where its own centre sits from the proximal end, as a share of its length. */
@@ -100,18 +99,58 @@ export const SEGMENTS: Segment[] = [
   ...limbSegments('right'),
 ];
 
-/** The whole body's centre of mass. */
+// Pre-expanded linear landmark weights equivalent to the 14-segment weighted mean in `SEGMENTS` (zero intermediate objects).
+const COM_ENTRIES: [number, number][] = (() => {
+  const weights = new Map<number, number>();
+  const add = (idx: number, w: number) => weights.set(idx, (weights.get(idx) ?? 0) + w);
+  const totalMass = SEGMENTS.reduce((acc, s) => acc + s.mass, 0);
+  // Head & neck (0.0694 at mid-ears)
+  add(LM.leftEar, 0.0694 / 2);
+  add(LM.rightEar, 0.0694 / 2);
+  // Trunk (0.4346, 44.86% from mid-shoulders to mid-hips)
+  add(LM.leftShoulder, (0.4346 * (1 - 0.4486)) / 2);
+  add(LM.rightShoulder, (0.4346 * (1 - 0.4486)) / 2);
+  add(LM.leftHip, (0.4346 * 0.4486) / 2);
+  add(LM.rightHip, (0.4346 * 0.4486) / 2);
+  for (const s of ['left', 'right'] as const) {
+    const k = SIDE[s];
+    // Upper arm: shoulder -> elbow
+    add(k.shoulder, 0.0271 * (1 - 0.5772));
+    add(k.elbow, 0.0271 * 0.5772);
+    // Forearm: elbow -> wrist
+    add(k.elbow, 0.0162 * (1 - 0.4574));
+    add(k.wrist, 0.0162 * 0.4574);
+    // Hand: wrist -> mid(index, pinky)
+    add(k.wrist, 0.0061 * (1 - 0.79));
+    add(k.index, (0.0061 * 0.79) / 2);
+    add(k.pinky, (0.0061 * 0.79) / 2);
+    // Thigh: hip -> knee
+    add(k.hip, 0.1416 * (1 - 0.4095));
+    add(k.knee, 0.1416 * 0.4095);
+    // Shank: knee -> ankle
+    add(k.knee, 0.0433 * (1 - 0.4459));
+    add(k.ankle, 0.0433 * 0.4459);
+    // Foot: heel -> toe
+    add(k.heel, 0.0137 * (1 - 0.4415));
+    add(k.toe, 0.0137 * 0.4415);
+  }
+  return [...weights.entries()].map(([idx, w]) => [idx, w / totalMass]);
+})();
+const COM_IDX = Int8Array.from(COM_ENTRIES.map(([idx]) => idx));
+const COM_W = Float64Array.from(COM_ENTRIES.map(([, w]) => w));
+const COM_LEN = COM_IDX.length;
+
+/** The whole body's centre of mass (20-landmark static linear combination of de Leva's 14 segments). */
 export function centreOfMass(p: Pose): Pt {
   let x = 0;
   let y = 0;
-  let m = 0;
-  for (const s of SEGMENTS) {
-    const c = along(s.from(p), s.to(p), s.com);
-    x += s.mass * c.x;
-    y += s.mass * c.y;
-    m += s.mass;
+  for (let i = 0; i < COM_LEN; i++) {
+    const pt = p[COM_IDX[i]];
+    const w = COM_W[i];
+    x += w * pt.x;
+    y += w * pt.y;
   }
-  return { x: x / m, y: y / m };
+  return { x, y };
 }
 
 /** The angle at `b` between the lines to `a` and `c`, degrees: 180 is a straight joint. */

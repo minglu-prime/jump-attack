@@ -37,6 +37,15 @@ describe('acwrOn', () => {
     // Day 28 is 400 instead of 100: acute 100 + 0.25 × 300, chronic 100 + 2/29 × 300.
     expect(acwrOn(loads, addDays(start, 27))).toBeCloseTo((100 + 0.25 * 300) / (100 + (2 / 29) * 300), 6);
   });
+
+  it('guards against invalid dates or extreme date spans without throwing RangeError or OOM', () => {
+    expect(acwrOn([{ date: '0000-bad', load: 100 }], start)).toBeNull();
+    expect(loadNote('整体负荷', [{ date: '0000-bad', load: 100 }], start)).toBeNull();
+    expect(acwrOn([{ date: 'not-a-date', load: 100 }], start)).toBeNull();
+    expect(loadNote('整体负荷', [{ date: 'not-a-date', load: 100 }], start)).toBeNull();
+    expect(acwrOn([{ date: '0001-01-01', load: 100 }], start)).toBeNull();
+    expect(loadNote('整体负荷', [{ date: '0001-01-01', load: 100 }], start)).toBeNull();
+  });
 });
 
 describe('sessionLoad', () => {

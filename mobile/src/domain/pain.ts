@@ -1,4 +1,4 @@
-import { addDays, type ISODate } from './dates';
+import { addDays, compareISODate, dateToDayNum, type ISODate } from './dates';
 import { isJump, type Adjustment, type Prescription, type SessionTemplate } from './plan';
 
 import { tr } from '@/i18n';
@@ -33,8 +33,15 @@ type Read = { light: Exclude<KneeLight, 'stop'>; reason: string | null };
 function readSession(session: PainEntry, mornings: PainEntry[]): Read {
   if (session.score > PAIN_LIMIT) return { light: 'red', reason: tr('训练中膝盖 {score} 分，超过 {PAIN_LIMIT} 分：{RED_ACTION}', { score: session.score, PAIN_LIMIT, RED_ACTION: tr(RED_ACTION) }) };
   // The morning before training is a baseline only from the same week.
-  const before = mornings.filter((m) => m.date <= session.date && m.date >= addDays(session.date, -PAIN_WINDOW_DAYS)).at(-1);
-  const after = mornings.find((m) => m.date === addDays(session.date, 1));
+  const weekAgo = addDays(session.date, -PAIN_WINDOW_DAYS);
+  const nextDay = addDays(session.date, 1);
+  let before: PainEntry | undefined;
+  let after: PainEntry | undefined;
+  for (let i = 0; i < mornings.length; i++) {
+    const m = mornings[i];
+    if (m.date <= session.date && m.date >= weekAgo) before = m;
+    if (!after && m.date === nextDay) after = m;
+  }
   if (before && after && after.score > before.score) return { light: 'red', reason: tr('今早膝盖 {score} 分，比练前（{score2} 分）高：{RED_ACTION}', { score: after.score, score2: before.score, RED_ACTION: tr(RED_ACTION) }) };
   // With nothing to compare with, the next morning still has to be within what the model accepts.
   if (!before && after && after.score > PAIN_LIMIT) return { light: 'red', reason: tr('今早膝盖 {score} 分，超过 {PAIN_LIMIT} 分：{RED_ACTION}', { score: after.score, PAIN_LIMIT, RED_ACTION: tr(RED_ACTION) }) };
@@ -47,11 +54,12 @@ function readSession(session: PainEntry, mornings: PainEntry[]): Read {
  * up to it, so logging today's session pain doesn't change today's plan. Null with nothing recorded that recently.
  */
 export function kneeStatus(entries: PainEntry[], date: ISODate): { light: KneeLight; reasons: string[] } | null {
-  const sorted = [...entries].sort((a, b) => a.date.localeCompare(b.date));
+  const sorted = [...entries].sort((a, b) => compareISODate(a.date, b.date));
   const from = addDays(date, -PAIN_WINDOW_DAYS);
+  const morningFrom = addDays(from, -PAIN_WINDOW_DAYS);
   const sessions = sorted.filter((e) => e.kind === 'session' && e.date < date && e.date >= from);
   // Mornings reach a week further back, as baselines for the sessions early in the window.
-  const mornings = sorted.filter((e) => e.kind === 'morning' && e.date <= date && e.date >= addDays(from, -PAIN_WINDOW_DAYS));
+  const mornings = sorted.filter((e) => e.kind === 'morning' && e.date <= date && e.date >= morningFrom);
   const lastMorning = mornings.filter((e) => e.date >= from).at(-1);
   if (!sessions.length && !lastMorning) return null;
 
@@ -64,6 +72,72 @@ export function kneeStatus(entries: PainEntry[], date: ISODate): { light: KneeLi
   const prev = sessions.length > 1 ? readSession(sessions.at(-2)!, mornings) : null;
   if (last.light === 'red' && prev?.light === 'red') return { light: 'stop', reasons: [tr('连续两次红色'), tr(STOP_ACTION)] };
   return { light: last.light, reasons: last.reason ? [last.reason] : [] };
+}
+
+export type PainIndex = {
+  /** Whether `kneeStatus(entries, date)` is `'red'` or `'stop'` on `dayNum`, in O(log P). */
+  isBadOnDay: (dayNum: number) => boolean;
+};
+
+function lowerBoundDay(items: { day: number }[], target: number): number {
+  let lo = 0;
+  let hi = items.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (items[mid].day < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function upperBoundDay(items: { day: number }[], target: number): number {
+  let lo = 0;
+  let hi = items.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (items[mid].day <= target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Pre-sorts pain entries once for O(log P) per-day batch lookups (`target.ts poorDays`). */
+export function createPainIndex(entries: PainEntry[]): PainIndex {
+  const sessions: { day: number; score: number }[] = [];
+  const mornings: { day: number; score: number }[] = [];
+  const sorted = [...entries].sort((a, b) => compareISODate(a.date, b.date));
+  const firstMorningByDay = new Map<number, number>();
+  for (let i = 0; i < sorted.length; i++) {
+    const e = sorted[i];
+    const day = dateToDayNum(e.date);
+    if (!Number.isFinite(day)) continue;
+    if (e.kind === 'session') sessions.push({ day, score: e.score });
+    else {
+      mornings.push({ day, score: e.score });
+      if (!firstMorningByDay.has(day)) firstMorningByDay.set(day, e.score);
+    }
+  }
+  return {
+    isBadOnDay(dayNum: number): boolean {
+      const from = dayNum - PAIN_WINDOW_DAYS;
+      const sLo = lowerBoundDay(sessions, from);
+      const sHi = lowerBoundDay(sessions, dayNum);
+      const lastSession = sHi > sLo ? sessions[sHi - 1] : null;
+      const mHi = upperBoundDay(mornings, dayNum);
+      const lastMorning = mHi > 0 && mornings[mHi - 1].day >= from ? mornings[mHi - 1] : null;
+      if (!lastSession && !lastMorning) return false;
+      if (lastSession && lastSession.score >= PAIN_STOP) return true;
+      if (lastMorning && lastMorning.score >= PAIN_STOP) return true;
+      if (!lastSession) return false;
+      if (lastSession.score > PAIN_LIMIT) return true;
+      const bHi = upperBoundDay(mornings, lastSession.day);
+      const before = bHi > 0 && mornings[bHi - 1].day >= lastSession.day - PAIN_WINDOW_DAYS ? mornings[bHi - 1].score : undefined;
+      const after = firstMorningByDay.get(lastSession.day + 1);
+      if (before != null && after != null && after > before) return true;
+      if (before == null && after != null && after > PAIN_LIMIT) return true;
+      return false;
+    },
+  };
 }
 
 const isDepthJump = (p: Prescription) => p.code === 'depth_jump';

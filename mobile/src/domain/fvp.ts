@@ -34,22 +34,27 @@ export function profileFromPower(pmax: number, sfv: number): { f0: number; v0: n
   return { f0: 2 * Math.sqrt(-pmax * sfv), v0: 2 * Math.sqrt(-pmax / sfv) };
 }
 
-/** The slope that jumps highest for this power and push-off distance, by golden-section search. */
+/**
+ * The slope that jumps highest for this power and push-off distance.
+ * Setting x = √(−s) > 0, maximizing `maxJumpHeight(profileFromPower(pmax, −x²), hpoM)` reduces identically to the
+ * Samozino (2012) cubic: h_po·√P_max·x³ − h_po·g·x² − 2·P_max = 0. On [g/√P_max, ∞) the cubic is strictly increasing
+ * and convex, so Newton from x₀ = g/√P_max + ∛(2√P_max / h_po) converges monotonically to machine precision in ~5 steps.
+ */
 export function optimalSlope(pmax: number, hpoM: number): number {
-  const height = (s: number) => {
-    const { f0, v0 } = profileFromPower(pmax, s);
-    return maxJumpHeight(f0, v0, hpoM);
-  };
-  let lo = -200;
-  let hi = -0.5;
-  const r = (Math.sqrt(5) - 1) / 2;
-  for (let i = 0; i < 120; i++) {
-    const c = hi - r * (hi - lo);
-    const d = lo + r * (hi - lo);
-    if (height(c) > height(d)) hi = d;
-    else lo = c;
+  if (!Number.isFinite(pmax) || pmax <= 0 || !Number.isFinite(hpoM) || hpoM <= 0) return NaN;
+  const q = Math.sqrt(pmax);
+  const a = hpoM * q;
+  const b = hpoM * G;
+  const c = 2 * pmax;
+  let x = G / q + Math.cbrt((2 * q) / hpoM);
+  for (let i = 0; i < 12; i++) {
+    const f = (a * x - b) * x * x - c;
+    const df = (3 * a * x - 2 * b) * x;
+    const dx = f / df;
+    x -= dx;
+    if (Math.abs(dx) <= 1e-15 * x) break;
   }
-  return (lo + hi) / 2;
+  return -x * x;
 }
 
 export type FvJump = { loadKg: number; heightCm: number };

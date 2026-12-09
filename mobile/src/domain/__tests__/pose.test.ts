@@ -60,6 +60,28 @@ describe('centreOfMass', () => {
     expect(c.y).toBeCloseTo(y, 9);
     expect(c.x).toBeCloseTo(x, 9);
   });
+
+  it('matches the segment-by-segment weighted sum on an arbitrary asymmetric pose', () => {
+    const p: Pose = Array.from({ length: LANDMARK_COUNT }, (_, i) => ({
+      x: 100 + i * 17.3 + Math.sin(i) * 40,
+      y: 200 + i * 11.7 + Math.cos(i * 1.3) * 55,
+      z: -0.2 + i * 0.01,
+      v: 0.9,
+    }));
+    let sx = 0;
+    let sy = 0;
+    let m = 0;
+    for (const s of SEGMENTS) {
+      const a = s.from(p);
+      const b = s.to(p);
+      sx += s.mass * (a.x + (b.x - a.x) * s.com);
+      sy += s.mass * (a.y + (b.y - a.y) * s.com);
+      m += s.mass;
+    }
+    const c = centreOfMass(p);
+    expect(c.x).toBeCloseTo(sx / m, 12);
+    expect(c.y).toBeCloseTo(sy / m, 12);
+  });
 });
 
 describe('jointAngle', () => {

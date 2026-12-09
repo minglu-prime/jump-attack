@@ -356,8 +356,10 @@ export const METRICS: MetricDef[] = [
 // Names, hints and units are shown in the current language (i18n).
 localized([CATEGORIES, METRICS], 'name', 'short', 'use', 'entryHint', 'subtitle', 'summary', 'kit', 'unit');
 
+const METRICS_BY_CODE = new Map<string, MetricDef>(METRICS.map((m) => [m.code, m]));
+
 export function getMetric(code: string): MetricDef | undefined {
-  const known = METRICS.find((m) => m.code === code);
+  const known = METRICS_BY_CODE.get(code);
   if (known) return known;
   const sprint = /^sprint_(\d+)$/.exec(code);
   return sprint ? sprintMetric(Number(sprint[1])) : undefined;

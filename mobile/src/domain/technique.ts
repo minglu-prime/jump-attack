@@ -565,13 +565,15 @@ type Track2 = { x: number[]; y: number[] };
 /** Per frame of the stretch: its file frame, whether the model lost the athlete there, and the paths (gaps bridged). */
 type Series = { frame: number[]; lost: boolean[]; com: Track2; hip: Track2; feet: Record<Side, { heel: Track2; toe: Track2 }> };
 
-function seriesOf(poses: (Pose | null)[], frames: PoseFrame[], f: Frame, maxGap: number): Series {
+function seriesOf(poses: (Pose | null)[], frames: PoseFrame[], f: Frame, maxGap: number, comPic: (Pt | null)[]): Series {
   const pick = (fn: (p: Pose) => Pt): Track2 => {
     const pts = poses.map((p) => (p ? toWorld(f, fn(p)) : null));
     return { x: bridge(pts.map((q) => (q ? q.x : NaN)), maxGap), y: bridge(pts.map((q) => (q ? q.y : NaN)), maxGap) };
   };
+  const comWorld = comPic.map((c) => (c ? toWorld(f, c) : null));
+  const com: Track2 = { x: bridge(comWorld.map((q) => (q ? q.x : NaN)), maxGap), y: bridge(comWorld.map((q) => (q ? q.y : NaN)), maxGap) };
   const foot = (s: Side) => ({ heel: pick((p) => p[SIDE[s].heel]), toe: pick((p) => p[SIDE[s].toe]) });
-  return { frame: frames.map((fr) => fr.frame), lost: poses.map((p) => !p), com: pick(centreOfMass), hip: pick(hipCentre), feet: { left: foot('left'), right: foot('right') } };
+  return { frame: frames.map((fr) => fr.frame), lost: poses.map((p) => !p), com, hip: pick(hipCentre), feet: { left: foot('left'), right: foot('right') } };
 }
 
 /** Speed of a point along a smoothed path, px/s, by central differences. */
@@ -1340,7 +1342,8 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
   let frame: Frame = { origin: markers ? markers.a : { x: 0, y: 0 }, xAxis: runDir, up };
   const frame0 = frame;
   const maxGap = round(MAX_BRIDGE_S * fps);
-  let s = seriesOf(athlete, frames, frame, maxGap);
+  const comPic = athlete.map((p) => (p ? centreOfMass(p) : null));
+  let s = seriesOf(athlete, frames, frame, maxGap, comPic);
   let traces = footTraces(s, fps, roughScale);
   // The floor under a spot comes from the feet within a metre of it, and is within 10 cm of the line through them all.
   const nearPx = 1 / roughScale;
@@ -1515,10 +1518,10 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
     const ts: number[] = [];
     const ys: number[] = [];
     const xs: number[] = [];
-    athlete.forEach((p, i) => {
+    comPic.forEach((cm, i) => {
       const f = s.frame[i];
-      if (!p || f <= freeFrom || f >= toFrame) return;
-      const c = toWorld(frame, centreOfMass(p));
+      if (!cm || f <= freeFrom || f >= toFrame) return;
+      const c = toWorld(frame, cm);
       ts.push((f - takeoffAt) / fps);
       ys.push(c.y);
       xs.push(c.x);
@@ -1897,7 +1900,7 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
       flags,
       nearSide: near,
       athlete,
-      com: athlete.map((p) => (p ? centreOfMass(p) : null)),
+      com: comPic,
     },
   };
 }
@@ -1906,9 +1909,9 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
 export function findJumpWindow(
   frames: PoseFrame[],
   fps: number,
-  opts: { before: number; after: number; target?: Pt | null },
+  opts: { before: number; after: number; target?: Pt | null; track?: (Pose | null)[] },
 ): { from: number; to: number; target: Pt } | null {
-  const track = pickAthlete(frames, opts.target);
+  const track = opts.track ?? pickAthlete(frames, opts.target);
   const known = track.flatMap((p, i) => (p ? [{ i, p }] : []));
   if (known.length < 5) return null;
   const up = upFrom(track, null);

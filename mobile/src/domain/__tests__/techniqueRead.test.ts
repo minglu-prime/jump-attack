@@ -23,6 +23,11 @@ describe('the coarse pass', () => {
   it('goes no further than `reach` frames each way when given: a take filmed in the app runs on long after the jump', () => {
     expect(coarseFrames(100, 1000, 4, 10)).toEqual({ forward: [100, 104, 108], backward: [100, 96, 92] });
   });
+
+  it('guards against non-positive step without looping forever', () => {
+    expect(coarseFrames(10, 20, 0)).toEqual({ forward: [], backward: [] });
+    expect(coarseFrames(10, 20, -2)).toEqual({ forward: [], backward: [] });
+  });
 });
 
 describe('how much of the clip is read', () => {

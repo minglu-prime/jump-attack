@@ -93,6 +93,52 @@ describe('the day’s state', () => {
     expect([...poorDays(inputs, [today, addDays(today, -1), today])]).toEqual([today]);
   });
 
+  it('matches readDay bit-for-bit across a multi-signal 120-day history for all ignore modes', () => {
+    const baseDay = '2026-01-01';
+    const dates = Array.from({ length: 120 }, (_, i) => addDays(baseDay, i));
+    const cmjRows = dates
+      .filter((_, i) => i % 2 === 0)
+      .map((d, k) => ({
+        started_at: at(d),
+        best: k % 11 === 0 ? 35 : 40 + (k % 3) * 0.5,
+      }));
+    const recRows: RecoveryDay[] = dates.map((d, i) => ({
+      date: d,
+      hrv: i === 40 || i === 41 || i === 75 || i === 77 ? 42 : 65 + (i % 5),
+      rhr: i % 17 === 0 ? 60 : 52 + (i % 3),
+      sleep: i % 13 === 0 ? 5.2 : 7.5,
+      resp: null,
+    }));
+    const warmupRows: VelocitySet[] = [];
+    for (let i = 0; i < dates.length; i += 3) {
+      const d = dates[i];
+      warmupRows.push({ started_at: at(d), load: 60 + (i % 2) * 0.004, v: i % 15 === 0 ? 0.82 : 1.0 });
+      if (i % 6 === 0) warmupRows.push({ started_at: at(d), load: 80, v: i % 18 === 0 ? 0.65 : 0.8 });
+    }
+    const painRows = [
+      { date: dates[25], kind: 'morning' as const, score: 1 },
+      { date: dates[26], kind: 'session' as const, score: 4 },
+      { date: dates[27], kind: 'morning' as const, score: 3 },
+      { date: dates[50], kind: 'session' as const, score: 6 },
+      { date: dates[90], kind: 'morning' as const, score: 7 },
+    ];
+    const loadEntries = dates.map((d, i) => ({ date: d, load: i >= 60 && i < 70 ? 320 : 100 }));
+    const inputs: DayInputs = {
+      cmj: cmjRows,
+      recovery: recRows,
+      warmups: warmupRows,
+      pain: painRows,
+      loads: [{ name: '整体负荷', entries: loadEntries }],
+    };
+
+    for (const ignore of [undefined, 'cmj', 'warmup'] as const) {
+      const expected = new Set(dates.filter((d) => readDay(inputs, d, ignore).state === 'poor'));
+      const got = poorDays(inputs, dates, ignore);
+      expect([...got].sort()).toEqual([...expected].sort());
+      expect(got.size).toBeGreaterThan(5);
+    }
+  });
+
   it('knows which signal belongs to which test', () => {
     expect(selfSignal('cmj', ['vbt_squat'])).toBe('cmj');
     expect(selfSignal('vbt_squat', ['vbt_squat'])).toBe('warmup');

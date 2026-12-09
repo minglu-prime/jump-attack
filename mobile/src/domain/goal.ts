@@ -79,7 +79,7 @@ const round1 = (x: number) => Math.round(x * 10) / 10;
  */
 export function forecastLine(touches: TouchResult[], line: number, today: ISODate): Forecast {
   const from = addDays(today, -FORECAST_WINDOW_DAYS);
-  const recent = touches.filter((r) => r.date > from && r.date <= today).sort((a, b) => a.date.localeCompare(b.date));
+  const recent = touches.filter((r) => r.date > from && r.date <= today).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   const first = recent[0]?.date;
   if (recent.length < FORECAST_MIN_TESTS || daysBetween(first, recent.at(-1)!.date) < FORECAST_MIN_SPAN_DAYS) return { kind: 'few', tests: recent.length };
 
