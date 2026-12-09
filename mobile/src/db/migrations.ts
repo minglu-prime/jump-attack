@@ -166,6 +166,14 @@ const MIGRATIONS: string[] = [
     last_hash TEXT
   );
   `,
+  `
+  -- Packed VBT bar-path trajectories stored separately so summary queries never parse 20-50 KB blobs.
+  CREATE TABLE IF NOT EXISTS trial_track (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trial_id INTEGER NOT NULL UNIQUE REFERENCES trial(id) ON DELETE CASCADE,
+    data TEXT NOT NULL
+  );
+  `,
 ];
 
 /**
@@ -213,6 +221,34 @@ async function upgrade(db: SQLiteDatabase): Promise<void> {
  * `applied` migrations that the database is missing. Nothing that is there is touched, so no record is lost.
  */
 async function repair(db: SQLiteDatabase, applied: number): Promise<void> {
+  if (applied <= 0) return;
+  // Read every table, index and column in one round trip instead of ~30+ serial PRAGMA/sqlite_master queries.
+  const rows = await db.getAllAsync<{ type: string; name: string; col: string | null }>(
+    `SELECT type, name, NULL AS col
+     FROM sqlite_master
+     WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%'
+     UNION ALL
+     SELECT 'column' AS type, m.name AS name, p.name AS col
+     FROM sqlite_master m
+     JOIN pragma_table_info(m.name) p
+     WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%'`,
+  );
+  const tables = new Set<string>();
+  const indexes = new Set<string>();
+  const columns = new Map<string, Set<string>>();
+  for (const r of rows) {
+    if (r.type === 'table') tables.add(r.name);
+    else if (r.type === 'index') indexes.add(r.name);
+    else if (r.type === 'column' && r.col != null) {
+      let set = columns.get(r.name);
+      if (!set) {
+        set = new Set<string>();
+        columns.set(r.name, set);
+      }
+      set.add(r.col);
+    }
+  }
+
   for (let i = 0; i < applied; i++) {
     const created = new Set<string>();
     const todo: string[] = [];
@@ -222,14 +258,26 @@ async function repair(db: SQLiteDatabase, applied: number): Promise<void> {
       const column = /^ALTER TABLE (\w+) ADD COLUMN (\w+)/i.exec(statement);
       const insert = /^INSERT INTO (\w+)/i.exec(statement)?.[1];
       let missing: boolean;
-      if (table) missing = !(await exists(db, 'table', table));
-      else if (index) missing = !(await exists(db, 'index', index));
-      else if (column) missing = !(await hasColumn(db, column[1], column[2]));
+      if (table) missing = !tables.has(table);
+      else if (index) missing = !indexes.has(index);
+      else if (column) missing = !(columns.get(column[1])?.has(column[2]) ?? false);
       // Default rows go in only with the table they belong to, never next to the person's own.
       else if (insert) missing = created.has(insert);
       else throw new Error(`migrations.ts can't check this statement: ${statement.slice(0, 60)}`);
       if (!missing) continue;
-      if (table) created.add(table);
+      if (table) {
+        created.add(table);
+        tables.add(table);
+      } else if (index) {
+        indexes.add(index);
+      } else if (column) {
+        let set = columns.get(column[1]);
+        if (!set) {
+          set = new Set<string>();
+          columns.set(column[1], set);
+        }
+        set.add(column[2]);
+      }
       todo.push(statement);
     }
     if (todo.length === 0) continue;
@@ -246,15 +294,6 @@ function statements(sql: string): string[] {
     .split(';')
     .map((s) => s.trim())
     .filter(Boolean);
-}
-
-async function exists(db: SQLiteDatabase, type: 'table' | 'index', name: string): Promise<boolean> {
-  return (await db.getFirstAsync('SELECT 1 AS found FROM sqlite_master WHERE type = ? AND name = ?', type, name)) != null;
-}
-
-async function hasColumn(db: SQLiteDatabase, table: string, column: string): Promise<boolean> {
-  const columns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info("${table}")`);
-  return columns.some((c) => c.name === column);
 }
 
 export const LATEST_VERSION = MIGRATIONS.length;

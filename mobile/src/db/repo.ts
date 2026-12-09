@@ -178,8 +178,22 @@ export async function listVbtVideoUris(db: SQLiteDatabase): Promise<string[]> {
 }
 
 export async function listTrials(db: SQLiteDatabase, sessionId: string): Promise<Trial[]> {
-  const rows = await db.getAllAsync<Omit<Trial, 'detail'> & { detail: string | null }>('SELECT * FROM trial WHERE session_id = ? ORDER BY id', sessionId);
-  return rows.map((r) => ({ ...r, detail: r.detail ? safeJsonObject(r.detail, 'trial', r.id, 'detail') : null }));
+  const rows = await db.getAllAsync<Omit<Trial, 'detail'> & { detail: string | null; track_data: string | null }>(
+    `SELECT t.*, tt.data AS track_data
+     FROM trial t
+     LEFT JOIN trial_track tt ON tt.trial_id = t.id
+     WHERE t.session_id = ?
+     ORDER BY t.id`,
+    sessionId,
+  );
+  return rows.map(({ track_data, ...r }) => {
+    let detail = r.detail ? safeJsonObject(r.detail, 'trial', r.id, 'detail') : null;
+    if (track_data != null) {
+      const track = safeJsonObject(track_data, 'trial_track', r.id, 'data');
+      detail = { ...(detail ?? {}), track };
+    }
+    return { ...r, detail };
+  });
 }
 
 /**
@@ -283,28 +297,59 @@ export async function sessionCounts(db: SQLiteDatabase, athleteId: number): Prom
 }
 
 /**
- * Each metric's most recent session, valued by its best attempt, for metric codes matching a LIKE pattern
- * (e.g. 'sprint_%'). Keyed by metric code.
+ * Each metric's most recent non-empty session, valued by its best attempt, for metric codes matching a prefix pattern
+ * (e.g. 'sprint_%', 'mob_%'). Keyed by metric code.
+ *
+ * Translates trailing-`%` prefix patterns to a B-tree range predicate (`>= prefix AND < upper`) and picks only the
+ * single newest non-empty session per metric via `ROW_NUMBER()`, avoiding full-history trial scans.
  */
 export async function latestResults(db: SQLiteDatabase, athleteId: number, pattern: string): Promise<Record<string, SessionResult>> {
+  const prefixMatch = /^([^%]+)%$/.exec(pattern);
+  let metricClause: string;
+  let metricParams: string[];
+  if (prefixMatch) {
+    const prefix = prefixMatch[1];
+    const upper = prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+    metricClause = 's.metric_code >= ? AND s.metric_code < ?';
+    metricParams = [prefix, upper];
+  } else {
+    metricClause = 's.metric_code LIKE ?';
+    metricParams = [pattern];
+  }
+
   const rows = await db.getAllAsync<{ session_id: string; metric_code: string; started_at: string; value: number }>(
-    `SELECT s.id AS session_id, s.metric_code, s.started_at, t.value
-     FROM test_session s JOIN trial t ON t.session_id = s.id
-     WHERE s.athlete_id = ? AND s.metric_code LIKE ?
-     ORDER BY s.started_at, s.id, t.id`,
+    `WITH ranked_sessions AS (
+       SELECT s.id AS session_id, s.metric_code, s.started_at,
+              ROW_NUMBER() OVER (PARTITION BY s.metric_code ORDER BY s.started_at DESC, s.id DESC) AS rn
+       FROM test_session s
+       WHERE s.athlete_id = ?
+         AND ${metricClause}
+         AND EXISTS (SELECT 1 FROM trial t WHERE t.session_id = s.id)
+     )
+     SELECT rs.session_id, rs.metric_code, rs.started_at, t.value
+     FROM ranked_sessions rs
+     JOIN trial t ON t.session_id = rs.session_id
+     WHERE rs.rn = 1
+     ORDER BY rs.metric_code, t.id`,
     athleteId,
-    pattern,
+    ...metricParams,
   );
-  const out: Record<string, SessionResult> = {};
+
+  const grouped = new Map<string, { session_id: string; started_at: string; values: number[] }>();
   for (const r of rows) {
-    const prev = out[r.metric_code];
-    if (prev?.session_id === r.session_id) {
-      const def = getMetric(r.metric_code);
-      prev.best = def ? best(def, [prev.best, r.value])! : Math.max(prev.best, r.value);
-      prev.trials += 1;
-    } else {
-      out[r.metric_code] = { session_id: r.session_id, metric_code: r.metric_code, started_at: r.started_at, best: r.value, trials: 1 };
+    let entry = grouped.get(r.metric_code);
+    if (!entry) {
+      entry = { session_id: r.session_id, started_at: r.started_at, values: [] };
+      grouped.set(r.metric_code, entry);
     }
+    entry.values.push(r.value);
+  }
+
+  const out: Record<string, SessionResult> = {};
+  for (const [code, { session_id, started_at, values }] of grouped) {
+    const def = getMetric(code);
+    const val = def ? best(def, values)! : Math.max(...values);
+    out[code] = { session_id, metric_code: code, started_at, best: val, trials: values.length };
   }
   return out;
 }

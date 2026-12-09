@@ -145,21 +145,126 @@ export function backupFileName(now: Date): string {
 /**
  * A fingerprint of the data alone, to tell whether a device or the cloud changed since the last sync.
  * Leaves out the export time, empty tables and column order (Postgres jsonb reorders keys).
- * cyrb53 (bryc, public domain): a 53-bit string hash, plenty to tell versions of one person's data apart.
+ *
+ * Streams the exact UTF-16 code-unit sequence of `JSON.stringify(canonical)` directly into cyrb53
+ * (bryc, public domain) without allocating intermediate nested arrays or a full JSON string.
  */
 export function backupHash(b: Backup): string {
-  const canonical = Object.keys(b.tables)
-    .filter((t) => b.tables[t].length > 0)
-    .sort()
-    .map((t) => [t, b.tables[t].map((row) => Object.keys(row).sort().map((c) => [c, row[c]]))]);
-  const s = JSON.stringify(canonical);
   let h1 = 0xdeadbeef;
   let h2 = 0x41c6ce57;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s.charCodeAt(i);
+
+  const feed = (ch: number) => {
     h1 = Math.imul(h1 ^ ch, 2654435761);
     h2 = Math.imul(h2 ^ ch, 1597334677);
+  };
+
+  const feedRaw = (s: string) => {
+    for (let i = 0; i < s.length; i++) feed(s.charCodeAt(i));
+  };
+
+  const feedHexDigit = (n: number) => {
+    feed(n < 10 ? 0x30 + n : 0x57 + n);
+  };
+
+  const feedUnicodeEscape = (c: number) => {
+    feed(0x5c); // \
+    feed(0x75); // u
+    feedHexDigit((c >>> 12) & 0xf);
+    feedHexDigit((c >>> 8) & 0xf);
+    feedHexDigit((c >>> 4) & 0xf);
+    feedHexDigit(c & 0xf);
+  };
+
+  const feedJsonString = (s: string) => {
+    feed(0x22); // "
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c === 0x22) {
+        feed(0x5c);
+        feed(0x22);
+      } else if (c === 0x5c) {
+        feed(0x5c);
+        feed(0x5c);
+      } else if (c < 0x20) {
+        if (c === 0x08) {
+          feed(0x5c);
+          feed(0x62);
+        } else if (c === 0x09) {
+          feed(0x5c);
+          feed(0x74);
+        } else if (c === 0x0a) {
+          feed(0x5c);
+          feed(0x6e);
+        } else if (c === 0x0c) {
+          feed(0x5c);
+          feed(0x66);
+        } else if (c === 0x0d) {
+          feed(0x5c);
+          feed(0x72);
+        } else {
+          feedUnicodeEscape(c);
+        }
+      } else if (c >= 0xd800 && c <= 0xdbff) {
+        const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          feed(c);
+          feed(next);
+          i += 1;
+        } else {
+          feedUnicodeEscape(c);
+        }
+      } else if (c >= 0xdc00 && c <= 0xdfff) {
+        feedUnicodeEscape(c);
+      } else {
+        feed(c);
+      }
+    }
+    feed(0x22); // "
+  };
+
+  const tableNames = Object.keys(b.tables)
+    .filter((t) => b.tables[t].length > 0)
+    .sort();
+
+  feed(0x5b); // [
+  for (let ti = 0; ti < tableNames.length; ti++) {
+    if (ti > 0) feed(0x2c); // ,
+    const tableName = tableNames[ti];
+    const rows = b.tables[tableName];
+    feed(0x5b); // [
+    feedJsonString(tableName);
+    feed(0x2c); // ,
+    feed(0x5b); // [
+    for (let ri = 0; ri < rows.length; ri++) {
+      if (ri > 0) feed(0x2c); // ,
+      const row = rows[ri];
+      const cols = Object.keys(row).sort();
+      feed(0x5b); // [
+      for (let ci = 0; ci < cols.length; ci++) {
+        if (ci > 0) feed(0x2c); // ,
+        const col = cols[ci];
+        const val = row[col];
+        feed(0x5b); // [
+        feedJsonString(col);
+        feed(0x2c); // ,
+        if (val === null || val === undefined) {
+          feedRaw('null');
+        } else if (typeof val === 'string') {
+          feedJsonString(val);
+        } else if (typeof val === 'number') {
+          feedRaw(Number.isFinite(val) ? String(val) : 'null');
+        } else {
+          feedRaw(String(val));
+        }
+        feed(0x5d); // ]
+      }
+      feed(0x5d); // ]
+    }
+    feed(0x5d); // ]
+    feed(0x5d); // ]
   }
+  feed(0x5d); // ]
+
   h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);

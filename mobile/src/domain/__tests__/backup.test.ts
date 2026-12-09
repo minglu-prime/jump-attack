@@ -118,6 +118,57 @@ describe('backupHash', () => {
     const { set_log: _, ...tables } = backup().tables;
     expect(backupHash({ ...backup(), tables })).toBe(backupHash(backup()));
   });
+
+  it('streams cyrb53 bit-for-bit identically to JSON.stringify(canonical) without allocating a full JSON string', () => {
+    const legacyHash = (b: Backup): string => {
+      const canonical = Object.keys(b.tables)
+        .filter((t) => b.tables[t].length > 0)
+        .sort()
+        .map((t) => [t, b.tables[t].map((row) => Object.keys(row).sort().map((c) => [c, row[c]]))]);
+      const s = JSON.stringify(canonical);
+      let h1 = 0xdeadbeef;
+      let h2 = 0x41c6ce57;
+      for (let i = 0; i < s.length; i++) {
+        const ch = s.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 2654435761);
+        h2 = Math.imul(h2 ^ ch, 1597334677);
+      }
+      h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+      h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+      return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+    };
+
+    const tricky: Backup = {
+      format: BACKUP_FORMAT,
+      schema_version: 17,
+      exported_at: '2026-12-09T10:00:00.000Z',
+      tables: {
+        empty_table: [],
+        athlete: [
+          {
+            name: '我自己 "quote" \\slash\n\t\r\b\f\x00\x1f 🏀',
+            id: 1,
+            body_mass_kg: -0,
+            standing_reach_cm: 248.5,
+            note: 'lone-surrogates:\uD800-\uDFFF-pair:\uD83D\uDE80',
+            empty: null,
+          },
+        ],
+        trial: [
+          { value: -12.345, id: 2, session_id: 's1', detail: '{"a":1,"b":"x\\ny"}' },
+          { id: 3, session_id: 's1', value: 0, detail: null },
+        ],
+        trial_track: [{ id: 1, trial_id: 2, data: '{"d":180,"s":[[0,1,2,3]]}' }],
+      },
+    };
+
+    const expected = legacyHash(tricky);
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    const actual = backupHash(tricky);
+    expect(stringifySpy).not.toHaveBeenCalled();
+    stringifySpy.mockRestore();
+    expect(actual).toBe(expected);
+  });
 });
 
 describe('isPristine', () => {

@@ -1,6 +1,6 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-import { BACKUP_FORMAT, fitsColumn, type Backup, type BackupRow } from '@/domain/backup';
+import { BACKUP_FORMAT, fitsColumn, type Backup, type BackupRow, type BackupValue } from '@/domain/backup';
 import { tr } from '@/i18n';
 
 import { bumpDirtyRevUnlocked, markRestoredSyncedUnlocked, withWriteLock } from './lock';
@@ -95,6 +95,53 @@ export async function exportBackup(db: SQLiteDatabase): Promise<Backup> {
   return { format: BACKUP_FORMAT, schema_version: version?.user_version ?? 0, exported_at: new Date().toISOString(), tables };
 }
 
+/** Max rows per multi-value INSERT (also bounded by <= 900 SQLite bind parameters per statement). */
+const MAX_INSERT_BATCH_ROWS = 80;
+const MAX_INSERT_BATCH_PARAMS = 900;
+
+/**
+ * Inserts rows into `table` using batched multi-value `INSERT` statements (50-80 rows per call when rows share the
+ * same column list), cutting RN/OPFS bridge round trips by ~50-80x while preserving exact row insertion order.
+ */
+export async function insertRowsBatched(db: SQLiteDatabase, table: string, rows: { cols: string[]; values: BackupValue[] }[]): Promise<void> {
+  let batchCols: string[] | null = null;
+  let batchKey = '';
+  let batchValues: BackupValue[] = [];
+  let batchCount = 0;
+  let batchLimit = MAX_INSERT_BATCH_ROWS;
+
+  const flush = async () => {
+    if (batchCount === 0 || !batchCols) return;
+    if (batchCols.length === 0) {
+      for (let i = 0; i < batchCount; i++) await db.runAsync(`INSERT INTO "${table}" DEFAULT VALUES`);
+    } else {
+      const colList = batchCols.map((c) => `"${c}"`).join(', ');
+      const tuple = `(${batchCols.map(() => '?').join(', ')})`;
+      const placeholders = Array.from({ length: batchCount }, () => tuple).join(', ');
+      await db.runAsync(`INSERT INTO "${table}" (${colList}) VALUES ${placeholders}`, batchValues);
+    }
+    batchCols = null;
+    batchKey = '';
+    batchValues = [];
+    batchCount = 0;
+  };
+
+  for (const { cols, values } of rows) {
+    const key = cols.join('\0');
+    if (batchCount > 0 && (key !== batchKey || batchCount >= batchLimit)) {
+      await flush();
+    }
+    if (batchCount === 0) {
+      batchCols = cols;
+      batchKey = key;
+      batchLimit = Math.max(1, Math.min(MAX_INSERT_BATCH_ROWS, Math.floor(MAX_INSERT_BATCH_PARAMS / Math.max(1, cols.length))));
+    }
+    for (const v of values) batchValues.push(v);
+    batchCount += 1;
+  }
+  await flush();
+}
+
 /**
  * Inner restore that expects the caller to already hold `withWriteLock(db, ...)`. Used by `syncWithCloud` so the
  * `dirty_rev` re-check and full restore run atomically under the same lock.
@@ -113,11 +160,13 @@ export async function restoreBackupUnlocked(
         const rows = backup.tables[name];
         if (!rows?.length) continue;
         const types = await columnTypes(db, name);
+        const prepared: { cols: string[]; values: BackupValue[] }[] = [];
         for (const row of rows) {
           const cols = Object.keys(row).filter((c) => types.has(c));
           if (cols.some((c) => !fitsColumn(types.get(c)!, row[c]))) throw new Error(`${name}: a value of the wrong type`);
-          await db.runAsync(`INSERT INTO "${name}" (${cols.map((c) => `"${c}"`).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, cols.map((c) => row[c]));
+          prepared.push({ cols, values: cols.map((c) => row[c]) });
         }
+        await insertRowsBatched(db, name, prepared);
       }
       if (opts.syncedHash != null) await markRestoredSyncedUnlocked(db, opts.syncedHash);
       else await bumpDirtyRevUnlocked(db);
