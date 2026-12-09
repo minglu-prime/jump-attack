@@ -67,7 +67,16 @@ export async function pickAndReadScreenshot(kind: VisionKind): Promise<PickedVis
     mimeType: asset.mimeType ?? 'image/jpeg',
   });
 
+  const VISION_TIMEOUT_MS = 25_000;
   let raw: unknown;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timedOut = false;
+  const timer = controller
+    ? setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, VISION_TIMEOUT_MS)
+    : null;
   try {
     const res = await fetch(GEMINI_INTERACTIONS_URL, {
       method: 'POST',
@@ -76,6 +85,7 @@ export async function pickAndReadScreenshot(kind: VisionKind): Promise<PickedVis
         'x-goog-api-key': apiKey,
       },
       body: JSON.stringify(body),
+      ...(controller ? { signal: controller.signal } : {}),
     });
     raw = await res.json().catch(() => null);
     if (!res.ok) {
@@ -88,8 +98,10 @@ export async function pickAndReadScreenshot(kind: VisionKind): Promise<PickedVis
   } catch (e) {
     return {
       status: 'error',
-      problem: tr('网络连接失败：{e}', { e: e instanceof Error ? e.message : String(e) }),
+      problem: tr('网络连接失败：{e}', { e: timedOut ? 'timeout (25s)' : e instanceof Error ? e.message : String(e) }),
     };
+  } finally {
+    if (timer != null) clearTimeout(timer);
   }
 
   const parsed = parseInteractionJson(raw);

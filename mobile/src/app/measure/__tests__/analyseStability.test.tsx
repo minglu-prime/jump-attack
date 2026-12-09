@@ -134,8 +134,68 @@ describe('measure/analyse stability', () => {
     await act(async () =>
       mockPose.props!.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'error', stage: 'model', message: 'WASM init failed' }) } }),
     );
+    // Pose failed -> falls back to full coarse strip pass; answer that fallback grab too so analysis settles.
+    if (mockWeb.inject.mock.calls.length > 1) {
+      const fbCall = JSON.parse(/window\.grab\((.*)\); true;/.exec(mockWeb.inject.mock.calls[1][0])![1]);
+      const fbBlank = Buffer.alloc(fbCall.w * fbCall.h, 128);
+      for (let i = 0; i < fbCall.frames.length; i += 20) {
+        const batch = Buffer.concat(fbCall.frames.slice(i, i + 20).map(() => fbBlank));
+        await act(async () =>
+          mockWeb.props!.onMessage({
+            nativeEvent: { data: JSON.stringify({ type: 'frames', id: fbCall.id, from: i, w: fbCall.w, h: fbCall.h, data: batch.toString('base64') }) },
+          }),
+        );
+      }
+      await act(async () => mockWeb.props!.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'done', id: fbCall.id }) } }));
+    }
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('PoseReader'), expect.stringContaining('WASM init failed'));
     expect(texts(r!.root)).toContain('WASM init failed');
     warnSpy.mockRestore();
+  });
+
+  it('uses a fast low-res motion probe (<=16 frames @ <=64px) and sends motion crop to PoseReader when poseLibReady()', async () => {
+    await act(async () => {
+      r = create(<Analyse />);
+    });
+    await act(async () => mockWeb.props!.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'ready', duration: 2.0, width: 720, height: 1280 }) } }));
+
+    act(() => {
+      button(r!, '开始分析').props.onPress();
+    });
+    expect(mockWeb.inject).toHaveBeenCalledTimes(1);
+    const probeCall = JSON.parse(/window\.grab\((.*)\); true;/.exec(mockWeb.inject.mock.calls[0][0])![1]);
+    // Must NOT do a 360-frame 160px full coarse scan when poseLibReady() is true!
+    expect(probeCall.frames.length).toBeLessThanOrEqual(16);
+    expect(Math.max(probeCall.w, probeCall.h)).toBeLessThanOrEqual(64);
+
+    // Send frames with a moving foreground athlete in the center
+    const w = probeCall.w as number;
+    const h = probeCall.h as number;
+    const frameBufs = (probeCall.frames as number[]).map((_, idx) => {
+      const buf = Buffer.alloc(w * h, 120);
+      if (idx >= 4 && idx <= 9) {
+        for (let y = Math.floor(h * 0.3); y < Math.floor(h * 0.8); y++) {
+          for (let x = Math.floor(w * 0.35); x < Math.floor(w * 0.65); x++) {
+            buf[y * w + x] = 30;
+          }
+        }
+      }
+      return buf;
+    });
+    await act(async () =>
+      mockWeb.props!.onMessage({
+        nativeEvent: { data: JSON.stringify({ type: 'frames', id: probeCall.id, from: 0, w, h, data: Buffer.concat(frameBufs).toString('base64') }) },
+      }),
+    );
+    await act(async () => mockWeb.props!.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'done', id: probeCall.id }) } }));
+    await act(async () => {});
+    expect(mockPose.props).not.toBeNull();
+    await act(async () =>
+      mockPose.props!.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'ready', duration: 2.0, width: 720, height: 1280 }) } }),
+    );
+
+    // Must use targeted window.crops(...) instead of blind 63-tile window.everyone(...)!
+    expect(mockPose.inject).toHaveBeenCalledWith(expect.stringMatching(/^window\.crops\(/));
+    expect(mockPose.inject).not.toHaveBeenCalledWith(expect.stringMatching(/^window\.everyone\(/));
   });
 });

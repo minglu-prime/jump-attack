@@ -16,6 +16,7 @@ const mockWeb: { props: Record<string, any> | null; inject: jest.Mock; reload: j
   reload: jest.fn(),
 };
 const mockPersistVideo = jest.fn(async (_uri: string, _session: string, subdir?: string) => `file:///docs/${subdir ?? 'videos'}/set-1.mov`);
+const mockStageForTracking = jest.fn(async () => ({ page: 'file:///cache/bar-track/track.html', dir: 'file:///cache/bar-track/' }));
 const mockExportVideo = jest.fn(async (): Promise<{ ok: true } | { ok: false; problem: string }> => ({ ok: true }));
 
 let mockParams: Record<string, string> = { lift: 'vbt_squat', session: 'vbt-stab-1', load: '120', uri: 'file:///picked/clip.mov', fps: '60' };
@@ -44,7 +45,7 @@ jest.mock('expo', () => {
   };
 });
 jest.mock('@/media/videos', () => ({
-  stageForTracking: async () => ({ page: 'file:///cache/bar-track/track.html', dir: 'file:///cache/bar-track/' }),
+  stageForTracking: (...args: unknown[]) => mockStageForTracking(...(args as [])),
   persistVideo: (uri: string, session: string, subdir?: string) => mockPersistVideo(uri, session, subdir),
 }));
 jest.mock('react-native-webview', () => {
@@ -128,6 +129,7 @@ beforeEach(() => {
   mockWeb.reload.mockClear();
   mockRouter.back.mockClear();
   mockPersistVideo.mockClear();
+  mockStageForTracking.mockClear();
   mockExportVideo.mockReset().mockResolvedValue({ ok: true });
   mockStorage.clear();
 });
@@ -218,5 +220,20 @@ describe('vbt/track stability', () => {
     });
     expect(mockPersistVideo).toHaveBeenCalledTimes(1);
     expect(await listTrials(mockDb, 'vbt-lock-1')).toHaveLength(1);
+  });
+
+  it('switches to manual mode without re-calling stageForTracking (no video recopy)', async () => {
+    mockParams = { lift: 'vbt_squat', session: 'vbt-manual-1', load: '100', uri: 'file:///picked/clip.mov', fps: '60' };
+    await act(async () => {
+      r = create(<TrackSet />);
+    });
+    expect(mockStageForTracking).toHaveBeenCalledTimes(1);
+    await act(async () => mockWeb.props!.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'ready', duration: 5, width: 720, height: 1280 }) } }));
+    await act(async () => mockWeb.props!.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'done', samples: squatClip([0.8]), diameter: 200, lost: false }) } }));
+
+    await act(async () => pressable(r!.root, '手动微调圆圈重测').props.onPress());
+    // Must reuse existing staged video/page without recopying!
+    expect(mockStageForTracking).toHaveBeenCalledTimes(1);
+    expect(mockWeb.props?.source?.uri).toBe('file:///cache/bar-track/track.html#manual');
   });
 });

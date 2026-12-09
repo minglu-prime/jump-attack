@@ -140,7 +140,7 @@ export default function TrackSet() {
     setDetectedFps(rate && rate > 0 ? Math.round(rate) : filmedFps);
   });
 
-  // Stage the clip and page once the frame rate is known (or not reported within a couple of seconds).
+  // Stage the clip and page once per video + frame rate; switching to manual mode reuses the staged copy.
   useEffect(() => {
     if (!uri) return;
     let gone = false;
@@ -154,7 +154,7 @@ export default function TrackSet() {
           bg: colors.bg,
           text: colors.text,
           muted: colors.textMuted,
-          autoDetect: !manualMode,
+          autoDetect: true,
         }),
       )
         .then((s) => !gone && setStage(s))
@@ -164,7 +164,7 @@ export default function TrackSet() {
       gone = true;
       clearTimeout(timer);
     };
-  }, [uri, detectedFps, stage, filmedFps, manualMode]);
+  }, [uri, detectedFps, stage, filmedFps]);
 
   const timeScale = trackTimeScale(detectedFps, slowMo);
   const overlay = useMemo(() => {
@@ -301,14 +301,18 @@ export default function TrackSet() {
     savedOnExport.current = false;
     setSavedWaitingExport(false);
     setWebError(null);
+    const wasMounted = analysis == null && web.current != null;
     setTracked(null);
     setProgress(null);
     setDetecting(false);
     setAutoFailed(false);
     setAutoLocked(false);
     setManualMode(true);
-    setReady(false);
-    setStage(null);
+    if (wasMounted) {
+      web.current?.injectJavaScript('window.setManualMode && window.setManualMode(); true;');
+    } else {
+      setReady(false);
+    }
   }
 
   /** The page died (iOS/Android reclaims a WebView's memory) or failed to load: reload up to MAX_RELOADS times, then degrade cleanly. */
@@ -480,7 +484,7 @@ export default function TrackSet() {
             ) : stage ? (
               <WebView<Record<never, never>>
                 ref={web}
-                source={{ uri: stage.page }}
+                source={{ uri: manualMode ? `${stage.page}#manual` : stage.page }}
                 originWhitelist={['*']}
                 allowingReadAccessToURL={stage.dir}
                 allowFileAccess

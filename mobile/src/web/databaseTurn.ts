@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 
 const LOCK = 'jump-attack-db';
 const FALLBACK_TIMEOUT_MS = 3000;
+const SLOTS_CLEANED_KEY = 'jump-attack-slots-cleaned-v1';
 
 /**
  * The web database keeps its files open exclusively (OPFS access handles), so only one tab can have it: a second
@@ -100,6 +101,13 @@ const FREE_LEFTOVERS = `onmessage = async () => {
  * this page holds the lock and before anything here opens the database, so no one has the files open.
  */
 function freeLeftoverSlots(): Promise<void> {
+  try {
+    if (typeof globalThis.localStorage !== 'undefined' && globalThis.localStorage.getItem(SLOTS_CLEANED_KEY) === '1') {
+      return Promise.resolve();
+    }
+  } catch (e) {
+    console.warn('Could not read slot cleanup marker from localStorage:', e);
+  }
   return new Promise((done) => {
     if (typeof Worker !== 'function' || typeof Blob !== 'function' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
       console.warn('Worker API unavailable, skipping database slot cleanup.');
@@ -127,9 +135,18 @@ function freeLeftoverSlots(): Promise<void> {
           console.warn('Could not revoke slot cleanup worker URL:', e);
         }
       }
-      if (timedOut) console.warn('Database slot cleanup timed out after 3s, continuing anyway.');
-      else if (typeof result === 'string') console.error('Could not check the database file slots:', result);
-      else if (result > 0) console.info(`Freed ${result} database file slot(s) left by unnamed temporary databases.`);
+      if (timedOut) {
+        console.warn('Database slot cleanup timed out after 3s, continuing anyway.');
+      } else if (typeof result === 'string') {
+        console.error('Could not check the database file slots:', result);
+      } else {
+        if (result > 0) console.info(`Freed ${result} database file slot(s) left by unnamed temporary databases.`);
+        try {
+          if (typeof globalThis.localStorage !== 'undefined') globalThis.localStorage.setItem(SLOTS_CLEANED_KEY, '1');
+        } catch (e) {
+          console.warn('Could not persist slot cleanup marker in localStorage:', e);
+        }
+      }
       done();
     };
 

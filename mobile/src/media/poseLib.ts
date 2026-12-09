@@ -82,38 +82,58 @@ export function poseLibReady(): boolean {
   });
 }
 
-/** Downloads what isn't on the phone yet; `onProgress` hears the share done (0–1). Throws on a cut or failed download. */
+/** Downloads what isn't on the phone yet concurrently; `onProgress` hears the share done (0–1). Throws on a cut or failed download. */
 export async function downloadPoseLib(onProgress?: (share: number) => void, signal?: AbortSignal): Promise<void> {
   const dir = libDir();
   dir.create({ intermediates: true, idempotent: true });
-  let done = 0;
-  for (const f of POSE_FILES) {
-    const dest = new File(dir, f.name);
-    // One already here may be from an app that checked only the size: it stays if it is the release's file too.
-    if (dest.exists && dest.size === f.bytes && (await sha256Hex(dest)) === f.sha256) {
-      done += f.bytes;
-      onProgress?.(done / POSE_DOWNLOAD_BYTES);
-      continue;
+  const gotBytes = new Array<number>(POSE_FILES.length).fill(0);
+  let maxShare = 0;
+  const report = () => {
+    const sum = gotBytes.reduce((a, b) => a + b, 0);
+    const share = Math.min(1, sum / POSE_DOWNLOAD_BYTES);
+    if (share >= maxShare) {
+      maxShare = share;
+      onProgress?.(share);
     }
-    if (dest.exists) dest.delete();
-    const task = File.createDownloadTask(f.url, dest, {
-      sessionType: 'foreground',
-      signal,
-      onProgress: ({ bytesWritten }) => onProgress?.(Math.min(1, (done + bytesWritten) / POSE_DOWNLOAD_BYTES)),
-    });
-    await task.downloadAsync();
-    if (dest.size !== f.bytes) {
-      const got = dest.size;
-      dest.delete();
-      throw new Error(tr('{name} 下载不完整（{got} / {bytes} 字节）', { name: f.name, got, bytes: f.bytes }));
-    }
-    // A changed file of the same size passes the check above: from a CDN or a network in between serving other code.
-    if ((await sha256Hex(dest)) !== f.sha256) {
-      dest.delete();
-      throw new Error(tr('{name} 校验不对，已删除，请重新下载。', { name: f.name }));
-    }
-    done += f.bytes;
-  }
+  };
+
+  const results = await Promise.allSettled(
+    POSE_FILES.map(async (f, idx) => {
+      const dest = new File(dir, f.name);
+      // One already here may be from an app that checked only the size: it stays if it is the release's file too.
+      if (dest.exists && dest.size === f.bytes && (await sha256Hex(dest)) === f.sha256) {
+        gotBytes[idx] = f.bytes;
+        report();
+        return;
+      }
+      if (dest.exists) dest.delete();
+      const task = File.createDownloadTask(f.url, dest, {
+        sessionType: 'foreground',
+        signal,
+        onProgress: ({ bytesWritten }) => {
+          gotBytes[idx] = Math.min(f.bytes, bytesWritten);
+          report();
+        },
+      });
+      await task.downloadAsync();
+      if (dest.size !== f.bytes) {
+        const got = dest.size;
+        dest.delete();
+        throw new Error(tr('{name} 下载不完整（{got} / {bytes} 字节）', { name: f.name, got, bytes: f.bytes }));
+      }
+      // A changed file of the same size passes the check above: from a CDN or a network in between serving other code.
+      if ((await sha256Hex(dest)) !== f.sha256) {
+        dest.delete();
+        throw new Error(tr('{name} 校验不对，已删除，请重新下载。', { name: f.name }));
+      }
+      gotBytes[idx] = f.bytes;
+      report();
+    }),
+  );
+
+  const firstFailure = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (firstFailure) throw firstFailure.reason;
+
   // Written in place: one that fails part-way (the phone full) would leave a cut script that passes for whole.
   const vision = new File(dir, CLASSIC_BUNDLE);
   const whole = new File(dir, CLASSIC_DONE);

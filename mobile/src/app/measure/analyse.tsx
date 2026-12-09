@@ -25,10 +25,11 @@ import { analyseJumps, FLAG_TEXT, type JumpEvents, type JumpResult } from '@/dom
 import { nextClip, queuedCount } from '@/domain/importQueue';
 import { returnsToLogger } from '@/domain/marking';
 import { findPoseJumps, LEG_OF_STATURE, poseCoarseFrames, refinePoseEvent, splitAt, startFrom } from '@/domain/poseJump';
-import { framesFromWire } from '@/domain/techniqueRead';
+import { framesFromWire, type Square } from '@/domain/techniqueRead';
 import { stripTimes } from '@/domain/trim';
 import { best as bestOf, DROP_LANDING_JUMP, getMetric, type MetricDef } from '@/domain/metrics';
 import { decimal, localized, tr } from '@/i18n';
+import { analyseMotionProbe, motionProbeRequest } from '@/media/motionProbe';
 import { poseLibReady } from '@/media/poseLib';
 import { useAthlete } from '@/state/athlete';
 import { colors, fonts, radius } from '@/theme';
@@ -208,7 +209,11 @@ export default function Analyse() {
    * flight and where the feet stood before and after it (domain/poseJump), and each event is timed in a strip of its
    * own there (domain/autoMark `planFromPose`). Gives back what to show: the jumps, or why there are none.
    */
-  async function byPose(video: VideoInfo, before: DetectProblem): Promise<DetectedJump[] | Problem> {
+  async function byPose(
+    video: VideoInfo,
+    before: DetectProblem,
+    motionHint?: { crop: Square; frames: number[] },
+  ): Promise<DetectedJump[] | Problem> {
     if (!clip || !reader.current) return before;
     const detectKind = kind === 'drop' ? 'drop' : 'jump';
     const coarse = poseCoarseFrames(video, { range: span, rebound: kind === 'repeat' });
@@ -219,15 +224,25 @@ export default function Analyse() {
     setPhase({ name: 'running', done: 0, total: guess, label: label1 });
     let pose: PoseReaderHandle;
     let wire;
-    let start: { frame: number; at: { x: number; y: number } } | null;
+    let start: { frame: number; at: { x: number; y: number } } | null = null;
     try {
       pose = await poseReaderReady();
       setPoseShown(true);
       if (target) start = { frame: target.frame, at: target };
       else {
-        // Nobody tapped: probe 7 frames across the clip so an athlete entering late or pausing between jumps is still found.
-        const look = [...new Set([0.5, 0.35, 0.65, 0.2, 0.8, 0.42, 0.58].map((u) => coarse[Math.floor(u * (coarse.length - 1))]))];
-        start = startFrom(framesFromWire(await pose.everyone(look), clip.width, clip.height, fps), clip);
+        if (motionHint && motionHint.frames.length > 0) {
+          // Targeted 1–3 crop inference around the moving foreground box instead of a 63-tile blind scan.
+          const hinted = await pose.crops(
+            motionHint.frames,
+            motionHint.frames.map(() => motionHint.crop),
+          );
+          start = startFrom(framesFromWire(hinted, clip.width, clip.height, fps), clip);
+        }
+        if (!start) {
+          // Fallback: probe 7 frames across the clip so an athlete entering late or pausing between jumps is still found.
+          const look = [...new Set([0.5, 0.35, 0.65, 0.2, 0.8, 0.42, 0.58].map((u) => coarse[Math.floor(u * (coarse.length - 1))]))];
+          start = startFrom(framesFromWire(await pose.everyone(look), clip.width, clip.height, fps), clip);
+        }
       }
       if (!start) return before;
       const { forward, backward } = splitAt(coarse, start.frame);
@@ -291,43 +306,60 @@ export default function Analyse() {
     setArmed(null);
     const video = { width: clip.width, height: clip.height, frames: total, captureFps: fps };
     const opts: CoarseOptions = { range: span, ...(target ? { target } : {}), rebound: kind === 'repeat' };
-    const req = coarseRequest(video, opts);
-    // The fine pass usually asks for about as many frames again; the bar is honest once it is known.
-    const guess = req.frames.length * 2;
     const label0 = target ? tr('锁定运动员，粗扫整段') : tr('找运动员，粗扫整段');
+    const poseFirst = poseLibReady();
+    const initialReq = poseFirst ? motionProbeRequest(video, span) : coarseRequest(video, opts);
+    // The fine pass usually asks for about as many frames again; the bar is honest once it is known.
+    const guess = initialReq.frames.length * 2;
     nextLayout();
     setPhase({ name: 'running', done: 0, total: guess, label: label0 });
     try {
-      const coarseFrames = await reader.current.read(req, (n) => setPhase({ name: 'running', done: n, total: guess, label: label0 }));
-      const c = analyseCoarse(video, req, coarseFrames, kind === 'drop' ? 'drop' : 'jump', opts);
       let jumps: DetectedJump[] | Problem;
-      if (!c.ok && c.problem === 'shaky') {
-        jumps = 'shaky';
-      } else if (poseLibReady()) {
-        // Skeleton-first when the local pose model is cached: locates the athlete reliably even with walking, boxes,
-        // or elevated camera angles, then uses the pixel strip to time every event to ±1 frame.
-        const poseRes = await byPose(video, 'no-jump');
-        if (poseRes !== 'no-pose') {
-          jumps = poseRes;
+      if (poseFirst) {
+        // Fast low-res probe (<=16 frames @ <=64px) checks camera shake and locates the moving foreground box for BlazePose.
+        const probeFrames = await reader.current.read(initialReq, (n) => setPhase({ name: 'running', done: n, total: guess, label: label0 }));
+        const probe = analyseMotionProbe(video, initialReq, probeFrames);
+        if (probe.status === 'shaky') {
+          jumps = 'shaky';
+        } else {
+          const hint = probe.crop ? { crop: probe.crop, frames: probe.peakFrames } : undefined;
+          const poseRes = await byPose(video, 'no-jump', hint);
+          if (poseRes !== 'no-pose') {
+            jumps = poseRes;
+          } else {
+            // Pose model failed to start: fall back to the full pixel-strip coarse + fine path.
+            const req = coarseRequest(video, opts);
+            const fallbackGuess = req.frames.length * 2;
+            const coarseFrames = await reader.current.read(req, (n) => setPhase({ name: 'running', done: n, total: fallbackGuess, label: label0 }));
+            const c = analyseCoarse(video, req, coarseFrames, kind === 'drop' ? 'drop' : 'jump', opts);
+            if (!c.ok) {
+              jumps = c.problem;
+            } else {
+              setBox(c.plan.box);
+              const sum = req.frames.length + c.plan.request.frames.length;
+              const label = tr('认出 {length} 跳，逐帧定起跳和落地', { length: c.plan.jumps.length });
+              const fine = await reader.current.read(c.plan.request, (n) => setPhase({ name: 'running', done: req.frames.length + n, total: sum, label }));
+              const r = analyseFine(c.plan, fine);
+              jumps = r.ok ? r.jumps : r.problem;
+            }
+          }
+        }
+      } else {
+        const req = initialReq;
+        const coarseFrames = await reader.current.read(req, (n) => setPhase({ name: 'running', done: n, total: guess, label: label0 }));
+        const c = analyseCoarse(video, req, coarseFrames, kind === 'drop' ? 'drop' : 'jump', opts);
+        if (!c.ok && c.problem === 'shaky') {
+          jumps = 'shaky';
         } else if (!c.ok) {
-          jumps = c.problem;
+          jumps = await byPose(video, c.problem);
         } else {
           setBox(c.plan.box);
           const sum = req.frames.length + c.plan.request.frames.length;
           const label = tr('认出 {length} 跳，逐帧定起跳和落地', { length: c.plan.jumps.length });
           const fine = await reader.current.read(c.plan.request, (n) => setPhase({ name: 'running', done: req.frames.length + n, total: sum, label }));
           const r = analyseFine(c.plan, fine);
-          jumps = r.ok ? r.jumps : r.problem;
+          jumps = r.ok ? r.jumps : await byPose(video, r.problem);
         }
-      } else if (!c.ok) {
-        jumps = await byPose(video, c.problem);
-      } else {
-        setBox(c.plan.box);
-        const sum = req.frames.length + c.plan.request.frames.length;
-        const label = tr('认出 {length} 跳，逐帧定起跳和落地', { length: c.plan.jumps.length });
-        const fine = await reader.current.read(c.plan.request, (n) => setPhase({ name: 'running', done: req.frames.length + n, total: sum, label }));
-        const r = analyseFine(c.plan, fine);
-        jumps = r.ok ? r.jumps : await byPose(video, r.problem);
       }
       if (typeof jumps === 'string') {
         nextLayout();

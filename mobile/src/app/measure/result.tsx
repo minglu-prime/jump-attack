@@ -140,7 +140,7 @@ export default function Result() {
                   <View style={[styles.bar, { width: `${(t.value / scale) * 100}%`, backgroundColor: counted.has(t.id) ? colors.accent : colors.textFaint }]} />
                 </View>
                 <Text style={styles.trialValue}>{decimal(t.value, def.decimals)}</Text>
-                {def.category === 'vbt' && t.video_uri && t.detail?.track != null && (
+                {def.category === 'vbt' && t.video_uri && (t.detail?.has_track || t.detail?.track != null) && (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={tr('查看第 {i} 次轨迹视频', { i: i + 1 })}

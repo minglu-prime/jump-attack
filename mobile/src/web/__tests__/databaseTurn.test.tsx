@@ -76,11 +76,22 @@ describe('useDatabaseTurn', () => {
     const origCreateObjectURL = URL.createObjectURL;
     const origRevokeObjectURL = URL.revokeObjectURL;
     const origLocksDesc = Object.getOwnPropertyDescriptor(globalThis.navigator ?? {}, 'locks');
+    const origLocalStorage = (globalThis as Record<string, unknown>).localStorage;
+    const store = new Map<string, string>();
+    const fakeStorage = {
+      getItem: jest.fn((k: string) => store.get(k) ?? null),
+      setItem: jest.fn((k: string, v: string) => void store.set(k, v)),
+      removeItem: jest.fn((k: string) => void store.delete(k)),
+    };
 
     beforeEach(() => {
       (Platform as { OS: string }).OS = 'web';
       URL.createObjectURL = jest.fn(() => 'blob:test');
       URL.revokeObjectURL = jest.fn();
+      store.clear();
+      fakeStorage.getItem.mockClear();
+      fakeStorage.setItem.mockClear();
+      (globalThis as Record<string, unknown>).localStorage = fakeStorage;
       if (globalThis.navigator) {
         Object.defineProperty(globalThis.navigator, 'locks', { value: locks(true).manager, configurable: true });
       }
@@ -89,6 +100,7 @@ describe('useDatabaseTurn', () => {
     afterEach(() => {
       (Platform as { OS: string }).OS = origOS;
       (globalThis as Record<string, unknown>).Worker = origWorker;
+      (globalThis as Record<string, unknown>).localStorage = origLocalStorage;
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
       if (globalThis.navigator) {
@@ -177,6 +189,39 @@ describe('useDatabaseTurn', () => {
       expect(turn).toBe('mine');
       expect(errSpy).toHaveBeenCalled();
       errSpy.mockRestore();
+    });
+
+    it('runs freeLeftoverSlots only once per localStorage version marker', async () => {
+      const workerMock = jest.fn(() => {
+        const w: Record<string, any> = {
+          terminate: jest.fn(),
+          postMessage: () => Promise.resolve().then(() => w.onmessage?.({ data: 0 })),
+        };
+        return w;
+      });
+      (globalThis as Record<string, unknown>).Worker = workerMock;
+
+      function Probe() {
+        useDatabaseTurn(async () => {});
+        return null;
+      }
+      await act(async () => {
+        create(<Probe />);
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(workerMock).toHaveBeenCalledTimes(1);
+      expect(fakeStorage.setItem).toHaveBeenCalled();
+
+      // Second mount in a new page load sees the localStorage marker and skips spawning a Worker
+      await act(async () => {
+        create(<Probe />);
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(workerMock).toHaveBeenCalledTimes(1);
     });
   });
 });

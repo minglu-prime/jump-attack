@@ -446,6 +446,9 @@ export function replayHtml(c: ReplayConfig): string {
   video.addEventListener('error', function () { post({ type: 'error', message: '视频打不开：' + (video.error && video.error.message || '格式不支持') }); });
   video.addEventListener('loadedmetadata', function () {
     duration = video.duration;
+    if (!(video.videoWidth > 0 && video.videoHeight > 0 && Number.isFinite(duration) && duration > 0)) {
+      return post({ type: 'error', message: '视频打不开：' + '格式不支持' });
+    }
     seekTo((C.from + 0.5) / C.fileFps).then(function () {
       try { draw(C.from); out.toDataURL('image/png', 0.1); } catch (e) {
         // A file:// video can count as another origin and lock the canvas. Loaded as a blob it is this page's own.

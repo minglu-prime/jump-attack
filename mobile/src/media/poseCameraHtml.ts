@@ -134,23 +134,66 @@ ${POSE_SHARED_JS}
   function capabilities(t) { try { return (t.getCapabilities && t.getCapabilities()) || {}; } catch (e) { return {}; } }
   // Several lenses working as one can zoom out past 1; a single lens can't.
   function severalLenses(t) { var z = capabilities(t).zoom; return !!(z && z.min < 1); }
+  function isFrontLabel(label) { return /前置|front|selfie|truedepth|facetime|user/i.test(label || ''); }
+  var CAM_CACHE_KEY = 'jump-attack-physical-back-cam';
+  function getCachedCam() {
+    try {
+      var st = (typeof localStorage !== 'undefined' && localStorage) || window.localStorage;
+      return st ? st.getItem(CAM_CACHE_KEY) : null;
+    } catch (e) {
+      if (typeof console !== 'undefined' && console.warn) console.warn('Could not read cached camera id:', e);
+      return null;
+    }
+  }
+  function setCachedCam(id) {
+    try {
+      var st = (typeof localStorage !== 'undefined' && localStorage) || window.localStorage;
+      if (!st) return;
+      if (id) st.setItem(CAM_CACHE_KEY, id); else st.removeItem(CAM_CACHE_KEY);
+    } catch (e) {
+      if (typeof console !== 'undefined' && console.warn) console.warn('Could not write cached camera id:', e);
+    }
+  }
 
   async function backCamera() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw Object.assign(new Error('这个页面用不了相机'), { name: 'NotSupportedError' });
+    var cachedId = getCachedCam();
+    if (cachedId) {
+      try {
+        var cs = await open({ deviceId: { exact: cachedId } });
+        var ct = cs.getVideoTracks()[0];
+        if (settings(ct).facingMode !== 'user' && !severalLenses(ct)) return { stream: cs, physical: true };
+        end(cs);
+      } catch (e) {
+        if (typeof console !== 'undefined' && console.warn) console.warn('Cached physical back camera failed, falling back to probe:', e);
+      }
+      setCachedCam(null);
+    }
     var first = await open({ facingMode: { ideal: 'environment' } });
     var track = first.getVideoTracks()[0];
-    if (!severalLenses(track)) return { stream: first, physical: true };
-    // The cameras' names are in the phone's language; the plain wide lens has the shortest name of the back ones
-    // (后置相机, Back Camera). Only one camera runs at a time, so each is opened in turn.
+    if (!severalLenses(track)) {
+      var firstId = settings(track).deviceId;
+      if (firstId) setCachedCam(firstId);
+      return { stream: first, physical: true };
+    }
+    // The cameras' names are in the phone's language; deprioritise front-camera labels so we don't open the front lens
+    // first, and among back lenses try the shortest name (后置相机, Back Camera) first.
     var id = settings(track).deviceId;
     var cams = (await navigator.mediaDevices.enumerateDevices()).filter(function (d) { return d.kind === 'videoinput' && d.deviceId && d.deviceId !== id; });
-    cams.sort(function (a, b) { return a.label.length - b.label.length; });
+    cams.sort(function (a, b) {
+      var fa = isFrontLabel(a.label) ? 1 : 0, fb = isFrontLabel(b.label) ? 1 : 0;
+      if (fa !== fb) return fa - fb;
+      return a.label.length - b.label.length;
+    });
     end(first);
     for (var i = 0; i < cams.length && i < 4; i++) {
       var s;
       try { s = await open({ deviceId: { exact: cams[i].deviceId } }); } catch (e) { continue; }
       var t = s.getVideoTracks()[0];
-      if (settings(t).facingMode !== 'user' && !severalLenses(t)) return { stream: s, physical: true };
+      if (settings(t).facingMode !== 'user' && !severalLenses(t)) {
+        setCachedCam(cams[i].deviceId);
+        return { stream: s, physical: true };
+      }
       end(s);
     }
     return { stream: await open({ facingMode: { ideal: 'environment' } }), physical: false };

@@ -1,5 +1,6 @@
+import { Paths } from 'expo-file-system';
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { AppState, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import { tr } from '@/i18n';
 import type { VisionCameraModule } from '@/media/nativeCamera';
@@ -7,6 +8,9 @@ import { CAMERA_BITRATE } from '@/media/poseCameraHtml';
 import { colors } from '@/theme';
 
 import type { CameraErrorStage, CameraInfo, PoseCameraHandle, Recorded } from './PoseCamera';
+
+/** Room kept free on disk before starting a native recording so the phone never fills to the brim. */
+const RESERVE_BYTES = 50e6;
 
 type Props = {
   vision: VisionCameraModule;
@@ -40,12 +44,21 @@ export const NativeTestCamera = forwardRef<PoseCameraHandle, Props>(function Nat
   const anyBack = useCameraDevice('back');
   const device = wide ?? anyBack;
   const [active, setActive] = useState(true);
+  const [appActive, setAppActive] = useState(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
   const recorderRef = useRef<Awaited<ReturnType<ReturnType<typeof useVideoOutput>['createRecorder']>> | null>(null);
+  const startingRef = useRef(false);
   const startedAt = useRef(0);
   const handlers = useRef(props);
   useEffect(() => {
     handlers.current = props;
   });
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      setAppActive(nextState === 'active');
+    });
+    return () => sub?.remove?.();
+  }, []);
 
   const maxFps = useMemo(() => {
     const ranges = device?.supportedFPSRanges ?? [];
@@ -94,6 +107,7 @@ export const NativeTestCamera = forwardRef<PoseCameraHandle, Props>(function Nat
 
   useEffect(
     () => () => {
+      startingRef.current = false;
       const rec = recorderRef.current;
       recorderRef.current = null;
       if (rec?.isRecording) rec.cancelRecording().catch((e) => console.warn('cancelRecording failed:', e));
@@ -103,7 +117,13 @@ export const NativeTestCamera = forwardRef<PoseCameraHandle, Props>(function Nat
 
   useImperativeHandle(ref, () => ({
     startRecording: () => {
-      if (!device || recorderRef.current?.isRecording) return;
+      if (!device || startingRef.current || recorderRef.current?.isRecording) return;
+      const free = Paths.availableDiskSpace;
+      if (free != null && free < RESERVE_BYTES) {
+        handlers.current.onError('record', tr('手机存储空间不够了'), 'DiskFullError');
+        return;
+      }
+      startingRef.current = true;
       videoOutput
         .createRecorder({ maxDuration: maxSeconds })
         .then(async (rec) => {
@@ -121,9 +141,11 @@ export const NativeTestCamera = forwardRef<PoseCameraHandle, Props>(function Nat
               handlers.current.onError('record', tr('录像出错：{message}', { message: err.message || String(err) }), err.name || 'RecordError');
             },
           );
+          startingRef.current = false;
           handlers.current.onRecording();
         })
         .catch((e) => {
+          startingRef.current = false;
           recorderRef.current = null;
           handlers.current.onError('record', tr('录像出错：{message}', { message: e instanceof Error ? e.message : String(e) }), 'RecordError');
         });
@@ -145,7 +167,7 @@ export const NativeTestCamera = forwardRef<PoseCameraHandle, Props>(function Nat
     <Camera
       style={[StyleSheet.absoluteFill, style]}
       device={device}
-      isActive={active}
+      isActive={active && appActive}
       outputs={outputs}
       constraints={constraints}
       resizeMode="contain"

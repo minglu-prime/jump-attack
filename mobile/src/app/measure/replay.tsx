@@ -170,20 +170,23 @@ export default function Replay() {
     setPhases({ name: 'settled', phases: found, ...(why ? { why } : {}) });
   }
 
-  /** Every frame of the best jump through the pose model, then its centre of mass into the phases. */
+  /** Reads the best jump's skeleton at ~60 Hz (10x Nyquist for the 6 Hz / 3 Hz phase filters), keeping 240 fps takeoff/landing timestamps exact. */
   async function readPhases(clip: ClipInfo) {
     const r = pose.current;
     if (!best || !r || !timing || reading.current !== 'idle') return;
     reading.current = 'running';
     const fps = timing.captureFps;
-    const frames = phaseFrames(best, fps, timing.from);
+    const allFrames = phaseFrames(best, fps, timing.from);
+    const stride = Math.max(1, Math.round(fps / 60));
+    const frames = stride === 1 ? allFrames : allFrames.filter((_, i) => i % stride === 0 || i === allFrames.length - 1);
+    const sampleFps = fps / stride;
     setPhases({ name: 'reading', done: 0, total: frames.length });
     try {
       const start = startFrom(framesFromWire(await r.everyone([frames[0]]), clip.width, clip.height, fps));
       if (!start) return settle(null, tr('骨架识别没找到人，这次导出不标离心和向心。'));
       const wire = await r.follow(frames, start.at, (n) => reading.current === 'running' && setPhases({ name: 'reading', done: n, total: frames.length }));
       const samples = comSamples(framesFromWire(wire, clip.width, clip.height, fps), clip, start.at);
-      const jp = jumpPhases({ samples, takeoffS: best.takeoff / fps, landingS: best.landing / fps, fps });
+      const jp = jumpPhases({ samples, takeoffS: best.takeoff / fps, landingS: best.landing / fps, fps: sampleFps });
       settle(jp.ok ? jp.result : null, jp.ok ? undefined : tr(NO_PHASES[jp.problem]));
     } catch {
       settle(null, tr('骨架识别没能启动，这次导出不标离心和向心。'));
