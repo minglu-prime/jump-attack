@@ -31,10 +31,30 @@
   }
 
   var lang = 'zh';
+  var filmVideo = document.querySelector('#film video');
+  var filmErrorEl = null;
+  function clearFilmError() {
+    if (filmErrorEl) { filmErrorEl.remove(); filmErrorEl = null; }
+  }
+  if (filmVideo) {
+    filmVideo.addEventListener('loadstart', clearFilmError);
+    filmVideo.addEventListener('loadeddata', clearFilmError);
+    filmVideo.addEventListener('error', function () {
+      if (!filmErrorEl) {
+        filmErrorEl = document.createElement('p');
+        filmErrorEl.className = 'film-error';
+        filmErrorEl.setAttribute('role', 'status');
+        filmVideo.parentElement.appendChild(filmErrorEl);
+      }
+      filmErrorEl.textContent = lang === 'en' ? 'Video failed to load on a weak network. Tap play to retry.' : '弱网下视频加载失败，请点击播放重试。';
+    });
+  }
+
   function t(key) { return lang === 'en' ? ui.en[key] : ui.zh[key]; }
-  function applyLang(next) {
+  function applyLang(next, sweep) {
     lang = next;
     var dict = next === 'en' ? en : zh;
+    var prevVideoSrc = filmVideo ? filmVideo.getAttribute('src') : null;
     textNodes.forEach(function (el) { el.innerHTML = dict[el.dataset.i18n]; });
     attrNodes.forEach(function (el) {
       el.dataset.i18nAttr.split(';').forEach(function (pair) {
@@ -42,9 +62,15 @@
         el.setAttribute(p[0], dict[p[1]]);
       });
     });
+    if (filmVideo && filmVideo.getAttribute('src') !== prevVideoSrc) {
+      clearFilmError();
+      filmVideo.pause();
+      filmVideo.load();
+    }
     document.documentElement.lang = next === 'en' ? 'en' : 'zh-CN';
+    delete document.documentElement.dataset.i18nPending;
     document.querySelectorAll('#lang [data-lang]').forEach(function (s) { s.classList.toggle('on', s.dataset.lang === next); });
-    render(+input.value, false);
+    render(+input.value, Boolean(sweep));
   }
 
   document.getElementById('lang').addEventListener('click', function () {
@@ -53,7 +79,7 @@
     var url = new URL(location.href);
     url.searchParams.set('lang', next);
     history.replaceState(null, '', url);
-    applyLang(next);
+    applyLang(next, false);
   });
 
   /* ---------- reach tester ---------- */
@@ -83,7 +109,10 @@
     '<div class="lab r" style="left:0;top:' + (y(RIM) - 9) + 'px"><span class="lab-rim"></span> 305</div>' +
     '<div class="marker"></div>');
   var marker = rig.querySelector('.marker');
+  var labDunk = rig.querySelector('.lab-dunk');
+  var labRim = rig.querySelector('.lab-rim');
   var gap = document.getElementById('gap'), gapLabel = document.getElementById('gapLabel');
+  var gapNumNode = gap.firstChild && gap.firstChild.nodeType === 3 ? gap.firstChild : gap.insertBefore(document.createTextNode(''), gap.firstChild);
   var reachNum = document.getElementById('reachNum'), reachVal = document.getElementById('reachVal');
   var verdict = document.getElementById('verdict');
 
@@ -95,13 +124,13 @@
       vane.classList.toggle('overv', d <= 0 && c > DUNK && c <= reach);
       if (sweep) { vane.style.animationDelay = (vanes.length - i) * 10 + 'ms'; vane.classList.add('sweep'); }
     });
-    rig.querySelector('.lab-dunk').textContent = lang === 'en' ? 'Dunk line' : '扣篮线';
-    rig.querySelector('.lab-rim').textContent = lang === 'en' ? 'Rim' : '篮筐';
+    labDunk.textContent = lang === 'en' ? 'Dunk line' : '扣篮线';
+    labRim.textContent = lang === 'en' ? 'Rim' : '篮筐';
     marker.style.transform = 'translateY(' + y(reach) + 'px)';
     marker.classList.toggle('over', d <= 0);
     gap.classList.toggle('over', d <= 0);
     gapLabel.textContent = t(d > 0 ? 'gapBelow' : 'gapOver');
-    gap.innerHTML = Math.abs(d).toFixed(1) + '<small>cm</small>';
+    gapNumNode.nodeValue = Math.abs(d).toFixed(1);
     reachNum.textContent = reachVal.textContent = reach;
     verdict.textContent = reach === AUTHOR ? t('author') : t(d > 0 ? 'below' : 'over').replace('{d}', Math.abs(d));
   }
@@ -109,10 +138,18 @@
 
   /* ---------- copy buttons ---------- */
   document.querySelectorAll('.copy').forEach(function (b) {
+    var timer = null;
     b.addEventListener('click', function () {
       var code = b.parentElement.querySelector('code');
-      var label = b.innerHTML;
-      function flash(key) { b.textContent = t(key); setTimeout(function () { b.innerHTML = label; }, 1500); }
+      function flash(key) {
+        if (timer) clearTimeout(timer);
+        b.textContent = t(key);
+        timer = setTimeout(function () {
+          timer = null;
+          var dict = lang === 'en' ? en : zh;
+          b.innerHTML = dict[b.dataset.i18n];
+        }, 1500);
+      }
       function fallback() {
         var r = document.createRange();
         r.selectNodeContents(code);
@@ -145,6 +182,5 @@
     });
   }
 
-  applyLang(initialLang());
-  render(+input.value, true);
+  applyLang(initialLang(), true);
 })();

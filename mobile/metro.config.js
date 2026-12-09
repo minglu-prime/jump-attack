@@ -13,9 +13,22 @@ const enhanceMiddleware = config.server.enhanceMiddleware;
 config.server.enhanceMiddleware = (middleware, metroServer) => {
   const enhanced = enhanceMiddleware ? enhanceMiddleware(middleware, metroServer) : middleware;
   return (req, res, next) => {
-    res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+    res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     return enhanced(req, res, next);
+  };
+};
+
+// Defer module evaluation until first require() to trim cold-start parse/execution cost.
+const prevGetTransformOptions = config.transformer.getTransformOptions;
+config.transformer.getTransformOptions = async (...args) => {
+  const opts = prevGetTransformOptions ? await prevGetTransformOptions(...args) : {};
+  return {
+    ...opts,
+    transform: {
+      ...opts.transform,
+      inlineRequires: true,
+    },
   };
 };
 
