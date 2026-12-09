@@ -1,9 +1,18 @@
 import React, { createRef } from 'react';
-import { View } from 'react-native';
+import { AppState, View } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { NativeTestCamera } from '../NativeTestCamera';
 import type { PoseCameraHandle } from '../PoseCamera';
+
+const mockDisk = { availableDiskSpace: 500e6 as number | undefined };
+jest.mock('expo-file-system', () => ({
+  Paths: {
+    get availableDiskSpace() {
+      return mockDisk.availableDiskSpace;
+    },
+  },
+}));
 
 const mockRecorder = {
   isRecording: false,
@@ -131,5 +140,89 @@ it('reports a camera permission error when camera access is denied', async () =>
   });
 
   expect(onError).toHaveBeenCalledWith('camera', expect.any(String), 'NotAllowedError');
+  await act(async () => r.unmount());
+});
+
+it('binds camera isActive to AppState so backgrounding releases camera hardware', async () => {
+  let appListener: ((state: string) => void) | null = null;
+  const sub = { remove: jest.fn() };
+  const spy = jest.spyOn(AppState, 'addEventListener').mockImplementation((_type, fn) => {
+    appListener = fn as (state: string) => void;
+    return sub;
+  });
+  try {
+    let r!: ReactTestRenderer;
+    await act(async () => {
+      r = create(
+        <NativeTestCamera
+          vision={fakeVision as any}
+          targetFps={60}
+          maxSeconds={30}
+          onCamera={jest.fn()}
+          onRecording={jest.fn()}
+          onRecorded={jest.fn()}
+          onError={jest.fn()}
+        />,
+      );
+    });
+    expect(lastCameraProps?.isActive).toBe(true);
+    await act(async () => appListener?.('background'));
+    expect(lastCameraProps?.isActive).toBe(false);
+    await act(async () => appListener?.('active'));
+    expect(lastCameraProps?.isActive).toBe(true);
+    await act(async () => r.unmount());
+    expect(sub.remove).toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('prevents concurrent double createRecorder() calls and fails fast when disk space is low', async () => {
+  const ref = createRef<PoseCameraHandle>();
+  const onError = jest.fn();
+  let resolveCreate!: (rec: typeof mockRecorder) => void;
+  mockVideoOutput.createRecorder.mockImplementationOnce(
+    () =>
+      new Promise<typeof mockRecorder>((resolve) => {
+        resolveCreate = resolve;
+      }),
+  );
+
+  let r!: ReactTestRenderer;
+  await act(async () => {
+    r = create(
+      <NativeTestCamera
+        ref={ref}
+        vision={fakeVision as any}
+        targetFps={60}
+        maxSeconds={30}
+        onCamera={jest.fn()}
+        onRecording={jest.fn()}
+        onRecorded={jest.fn()}
+        onError={onError}
+      />,
+    );
+  });
+
+  // Double-call while createRecorder is still pending: must only call createRecorder once
+  act(() => {
+    ref.current?.startRecording();
+    ref.current?.startRecording();
+  });
+  expect(mockVideoOutput.createRecorder).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    resolveCreate(mockRecorder);
+  });
+  await act(async () => ref.current?.stopRecording());
+
+  // Low disk space fails fast without creating a recorder
+  mockVideoOutput.createRecorder.mockClear();
+  mockDisk.availableDiskSpace = 1024;
+  await act(async () => {
+    ref.current?.startRecording();
+  });
+  expect(mockVideoOutput.createRecorder).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledWith('record', expect.stringContaining('存储空间'), expect.any(String));
+  mockDisk.availableDiskSpace = 500e6;
   await act(async () => r.unmount());
 });

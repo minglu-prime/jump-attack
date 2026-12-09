@@ -159,7 +159,7 @@ export default function VbtSession() {
                     <Text style={styles.setV}>{decimal(s.v, 2)} m/s</Text>
                     <Text style={[text.caption, stop && { color: colors.warn }]}>{stop ? tr('速度损失 {loss}%，建议停组', { loss: Math.round(loss * 100) }) : zoneOf(s.v).name}</Text>
                   </View>
-                  {s.videoUri && s.track && (
+                  {s.videoUri && (s.hasTrack || s.track) && (
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={tr('查看第 {i} 组轨迹视频', { i: i + 1 })}

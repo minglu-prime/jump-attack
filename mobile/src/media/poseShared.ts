@@ -25,7 +25,11 @@ var POSE = (function () {
   var landmarker = null;
   var lost = false;
   var work = document.createElement('canvas');
-  var wctx = work.getContext('2d', { willReadFrequently: true });
+  var wctx = work.getContext('2d');
+  function setWorkMode(cpu) {
+    work = document.createElement('canvas');
+    wctx = cpu ? work.getContext('2d', { willReadFrequently: true }) : work.getContext('2d');
+  }
 
   function loadScript(src) {
     return new Promise(function (resolve, reject) {
@@ -102,6 +106,7 @@ var POSE = (function () {
           },
         );
         lost = false;
+        setWorkMode(order[i] === 'CPU');
         return { delegate: order[i], source: lib.source };
       } catch (e) {
         last = e;
@@ -119,7 +124,7 @@ var POSE = (function () {
 
   var R5 = 1e5, R3 = 1e3;
   function detect(src, w, h, crop) {
-    var d = Math.max(160, Math.min(640, Math.round(crop.s)));
+    var d = Math.max(160, Math.min(320, Math.round(crop.s)));
     if (work.width !== d || work.height !== d) { work.width = d; work.height = d; }
     wctx.fillStyle = '#000';
     wctx.fillRect(0, 0, d, d);

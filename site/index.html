@@ -13,7 +13,9 @@
 <meta property="og:type" content="website">
 <meta name="theme-color" content="#F1ECE2">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/BigShouldersDisplay-800ExtraBold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/BigShouldersDisplay-900Black.woff2" as="font" type="font/woff2" crossorigin>
+<script>(function(){try{var p=new URLSearchParams(location.search).get('lang'),s=localStorage.getItem('jump-attack-intro-lang'),l=p==='zh'||p==='en'?p:s==='zh'||s==='en'?s:/^zh\b/i.test((navigator.languages&&navigator.languages[0])||navigator.language||'')?'zh':'en';if(l==='en'){document.documentElement.lang='en';document.documentElement.dataset.i18nPending='1';setTimeout(function(){delete document.documentElement.dataset.i18nPending;},1500);}}catch(e){console.warn(e);}})();</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -241,7 +243,7 @@ npm start</code></div>
   </div>
 </footer>
 
-<script src="i18n.js"></script>
-<script src="main.js"></script>
+<script src="i18n.js" defer></script>
+<script src="main.js" defer></script>
 </body>
 </html>

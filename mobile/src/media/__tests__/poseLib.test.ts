@@ -181,6 +181,41 @@ describe('downloadPoseLib', () => {
     expect(mockDownloads).toHaveLength(POSE_FILES.length);
   });
 
+  it('downloads all missing files concurrently rather than serially', async () => {
+    const { File: MockFile } = jest.requireMock('expo-file-system') as {
+      File: { createDownloadTask: (url: string, dest: unknown, opts: unknown) => unknown };
+    };
+    const origCreate = MockFile.createDownloadTask;
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const resolvers: (() => void)[] = [];
+    MockFile.createDownloadTask = (url: string, dest: unknown, opts: unknown) => {
+      const inner = origCreate(url, dest, opts) as { downloadAsync: () => Promise<unknown> };
+      return {
+        async downloadAsync() {
+          inFlight++;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+          await new Promise<void>((resolve) => resolvers.push(resolve));
+          try {
+            return await inner.downloadAsync();
+          } finally {
+            inFlight--;
+          }
+        },
+      };
+    };
+    try {
+      const p = downloadPoseLib();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(peakInFlight).toBe(POSE_FILES.length);
+      for (const resolve of resolvers) resolve();
+      await p;
+      expect(poseLibReady()).toBe(true);
+    } finally {
+      MockFile.createDownloadTask = origCreate;
+    }
+  });
+
   it('throws on a cut download and leaves nothing half-written to be taken for whole', async () => {
     mockServed.set(POSE_FILES[3].url, 1_000_000);
     await expect(downloadPoseLib()).rejects.toThrow('pose_landmarker_full.task 下载不完整');

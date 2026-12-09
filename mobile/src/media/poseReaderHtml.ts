@@ -162,7 +162,7 @@ ${POSE_SHARED_JS}
     var out = new Batch(req.id);
     for (var i = 0; i < req.frames.length; i++) {
       var t = await seekFrame(req.frames[i], req.fps);
-      var people = POSE.search(video, W, H);
+      var people = await read(null);
       out.add([req.frames[i], t].concat(people));
       preview({ x: 0, y: 0, s: 0 }, people[0] || null);
     }
@@ -208,6 +208,9 @@ ${POSE_SHARED_JS}
   video.addEventListener('error', function () { post({ type: 'error', stage: 'video', message: '视频打不开：' + ((video.error && video.error.message) || '格式不支持') }); });
   video.addEventListener('loadedmetadata', function () {
     W = video.videoWidth; H = video.videoHeight; duration = video.duration;
+    if (!(W > 0 && H > 0 && Number.isFinite(duration) && duration > 0)) {
+      return post({ type: 'error', stage: 'video', message: '视频打不开：' + '格式不支持' });
+    }
     seekTo(Math.min(0.05, duration / 2)).then(function () {
       var e = locked();
       if (e && !viaBlob) return reloadAsBlob(e);

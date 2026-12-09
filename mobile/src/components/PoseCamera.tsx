@@ -177,6 +177,7 @@ export const PoseCamera = forwardRef<PoseCameraHandle, Props>(function PoseCamer
       onMessage={onMessage}
       onError={() => fail('page', tr('相机页面打不开'))}
       onContentProcessDidTerminate={() => fail('page', tr('手机把相机页面关掉了'))}
+      onRenderProcessGone={() => fail('page', tr('手机把相机页面关掉了'))}
       style={[{ backgroundColor: colors.text }, style]}
     />
   );

@@ -20,10 +20,13 @@ export type VbtSet = {
   repV: number[] | null;
   videoUri?: string | null;
   plateCm?: number | null;
+  /** True when a packed trajectory exists (either in `trial_track` or legacy `trial.detail.track`). */
+  hasTrack?: boolean;
+  /** Kept optional for callers that hydrate a track; `listVbtSets` leaves it unset by default. */
   track?: PackedTrack | null;
 };
 
-type VbtDetail = { reps?: number; rep_v?: number[]; plate_cm?: number; track?: PackedTrack };
+type VbtDetail = { reps?: number; rep_v?: number[]; plate_cm?: number; has_track?: boolean; track?: PackedTrack };
 
 export async function listVbtSets(db: SQLiteDatabase, athleteId: number, code: string): Promise<VbtSet[]> {
   const rows = await db.getAllAsync<{
@@ -34,8 +37,10 @@ export async function listVbtSets(db: SQLiteDatabase, athleteId: number, code: s
     value: number;
     video_uri: string | null;
     detail: string | null;
+    has_track_row: number;
   }>(
-    `SELECT t.id, t.session_id, s.started_at, t.load_kg, t.value, t.video_uri, t.detail
+    `SELECT t.id, t.session_id, s.started_at, t.load_kg, t.value, t.video_uri, t.detail,
+            EXISTS (SELECT 1 FROM trial_track tt WHERE tt.trial_id = t.id) AS has_track_row
      FROM trial t JOIN test_session s ON s.id = t.session_id
      WHERE s.athlete_id = ? AND s.metric_code = ?
      ORDER BY s.started_at, t.id`,
@@ -44,6 +49,7 @@ export async function listVbtSets(db: SQLiteDatabase, athleteId: number, code: s
   );
   return rows.map((r) => {
     const detail = safeJsonObject<VbtDetail>(r.detail, 'trial', r.id, 'detail');
+    const hasTrack = r.has_track_row === 1 || detail.has_track === true || detail.track != null;
     return {
       id: r.id,
       session_id: r.session_id,
@@ -54,7 +60,7 @@ export async function listVbtSets(db: SQLiteDatabase, athleteId: number, code: s
       repV: detail.rep_v ?? null,
       ...(r.video_uri ? { videoUri: r.video_uri } : {}),
       ...(detail.plate_cm != null ? { plateCm: detail.plate_cm } : {}),
-      ...(detail.track ? { track: detail.track } : {}),
+      ...(hasTrack ? { hasTrack: true } : {}),
     };
   });
 }
@@ -71,6 +77,12 @@ export type VbtTrialRecord = {
   track: PackedTrack | null;
 };
 
+function parseTrack(raw: string | null, trialId: number): PackedTrack | null {
+  if (!raw) return null;
+  const parsed = safeJsonObject<PackedTrack>(raw, 'trial_track', trialId, 'data');
+  return Array.isArray(parsed.s) ? (parsed as PackedTrack) : null;
+}
+
 export async function getVbtTrial(db: SQLiteDatabase, trialId: number): Promise<VbtTrialRecord | null> {
   const row = await db.getFirstAsync<{
     id: number;
@@ -81,14 +93,19 @@ export async function getVbtTrial(db: SQLiteDatabase, trialId: number): Promise<
     value: number;
     video_uri: string | null;
     detail: string | null;
+    track_data: string | null;
   }>(
-    `SELECT t.id, t.session_id, s.metric_code, s.started_at, t.load_kg, t.value, t.video_uri, t.detail
-     FROM trial t JOIN test_session s ON s.id = t.session_id
+    `SELECT t.id, t.session_id, s.metric_code, s.started_at, t.load_kg, t.value, t.video_uri, t.detail,
+            tt.data AS track_data
+     FROM trial t
+     JOIN test_session s ON s.id = t.session_id
+     LEFT JOIN trial_track tt ON tt.trial_id = t.id
      WHERE t.id = ?`,
     trialId,
   );
   if (!row) return null;
   const detail = safeJsonObject<VbtDetail>(row.detail, 'trial', row.id, 'detail');
+  const track = parseTrack(row.track_data, row.id) ?? detail.track ?? null;
   return {
     id: row.id,
     sessionId: row.session_id,
@@ -98,7 +115,7 @@ export async function getVbtTrial(db: SQLiteDatabase, trialId: number): Promise<
     v: row.value,
     videoUri: row.video_uri,
     plateCm: detail.plate_cm ?? null,
-    track: detail.track ?? null,
+    track,
   };
 }
 
@@ -126,7 +143,7 @@ export async function addVbtSet(
 ): Promise<number> {
   return withWriteTx(db, async () => {
     await ensureSessionInTx(db, sessionId, athleteId, code);
-    return addTrialInTx(db, {
+    const trialId = await addTrialInTx(db, {
       session_id: sessionId,
       value: set.v,
       load_kg: set.load,
@@ -139,24 +156,41 @@ export async function addVbtSet(
         ...(set.repMpv ? { rep_mpv: set.repMpv } : {}),
         ...(set.peakV != null ? { peak_v: set.peakV } : {}),
         ...(set.plateCm != null ? { plate_cm: set.plateCm } : {}),
-        ...(set.track ? { track: set.track } : {}),
+        ...(set.track ? { has_track: true } : {}),
       },
     });
+    if (set.track) {
+      await db.runAsync('INSERT INTO trial_track (trial_id, data) VALUES (?, ?)', trialId, JSON.stringify(set.track));
+    }
+    return trialId;
   });
 }
 
 export type LiftEstimate = { profile: LvProfile; oneRm: number | null; problem: OneRmProblem | null; sessionId: string; startedAt: string };
 
+type SessionGroup = { sessionId: string; startedAt: string; points: { load: number; v: number }[] };
+
+function groupSessions(sets: VbtSet[]): SessionGroup[] {
+  const bySession = new Map<string, SessionGroup>();
+  for (const s of sets) {
+    if (s.load <= 0) continue;
+    let group = bySession.get(s.session_id);
+    if (!group) {
+      group = { sessionId: s.session_id, startedAt: s.started_at, points: [] };
+      bySession.set(s.session_id, group);
+    }
+    group.points.push({ load: s.load, v: s.v });
+  }
+  return [...bySession.values()];
+}
+
 /** Every session's load-velocity profile, oldest first, with the 1RM it implies when the profile is good enough. */
 export function sessionEstimates(sets: VbtSet[], code: string): LiftEstimate[] {
+  const mvt = MVT[code];
   const out: LiftEstimate[] = [];
-  for (const id of new Set(sets.map((s) => s.session_id))) {
-    const inSession = sets.filter((s) => s.session_id === id && s.load > 0);
-    const est = checkedOneRm(
-      inSession.map((s) => ({ load: s.load, v: s.v })),
-      MVT[code],
-    );
-    if (est) out.push({ ...est, sessionId: id, startedAt: inSession[0].started_at });
+  for (const g of groupSessions(sets)) {
+    const est = checkedOneRm(g.points, mvt);
+    if (est) out.push({ ...est, sessionId: g.sessionId, startedAt: g.startedAt });
   }
   return out;
 }
@@ -167,12 +201,26 @@ export function sessionEstimates(sets: VbtSet[], code: string): LiftEstimate[] {
  * profile passes the checks in `checkedOneRm`.
  */
 export function latestEstimate(sets: VbtSet[], code: string): LiftEstimate | null {
-  return sessionEstimates(sets, code).at(-1) ?? null;
+  const groups = groupSessions(sets);
+  const mvt = MVT[code];
+  for (let i = groups.length - 1; i >= 0; i--) {
+    const g = groups[i];
+    const est = checkedOneRm(g.points, mvt);
+    if (est) return { ...est, sessionId: g.sessionId, startedAt: g.startedAt };
+  }
+  return null;
 }
 
 /** The most recent 1RM estimate that passed its checks, which may be from an earlier session than `latestEstimate`. */
 export function latestOneRm(sets: VbtSet[], code: string): LiftEstimate | null {
-  return sessionEstimates(sets, code).filter((e) => e.oneRm != null).at(-1) ?? null;
+  const groups = groupSessions(sets);
+  const mvt = MVT[code];
+  for (let i = groups.length - 1; i >= 0; i--) {
+    const g = groups[i];
+    const est = checkedOneRm(g.points, mvt);
+    if (est?.oneRm != null) return { ...est, sessionId: g.sessionId, startedAt: g.startedAt };
+  }
+  return null;
 }
 
 export type Tested1rm = { kg: number; at: string };

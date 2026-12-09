@@ -1,6 +1,3 @@
-import { de } from './de';
-import { en } from './en';
-
 /**
  * The app's languages. Chinese is the source: every text is written in Chinese in the code and that text is the key
  * of the English and German dictionaries (en.ts, de.ts), the way gettext and Qt's tr() work.
@@ -14,7 +11,20 @@ export const LANGS: { code: Lang; name: string }[] = [
   { code: 'de', name: 'Deutsch' },
 ];
 
-const DICTIONARIES: Record<Exclude<Lang, 'zh'>, Record<string, string>> = { en, de };
+type DictLang = Exclude<Lang, 'zh'>;
+
+const dictionaryCache: Partial<Record<DictLang, Record<string, string>>> = {};
+
+function getDictionary(lang: DictLang): Record<string, string> {
+  const cached = dictionaryCache[lang];
+  if (cached) return cached;
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const loaded: Record<string, string> =
+    lang === 'en' ? (require('./en') as { en: Record<string, string> }).en : (require('./de') as { de: Record<string, string> }).de;
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  dictionaryCache[lang] = loaded;
+  return loaded;
+}
 
 let current: Lang = 'zh';
 
@@ -51,7 +61,7 @@ export function langFromLocales(tags: string[]): Lang {
  * Call it when the text is shown, never at module level, or the text keeps the language the app started in.
  */
 export function tr(zh: string, params?: Record<string, unknown>): string {
-  const text = current === 'zh' ? zh : (DICTIONARIES[current][zh] ?? zh);
+  const text = current === 'zh' ? zh : (getDictionary(current)[zh] ?? zh);
   if (!params) return text;
   return text.replace(/\{(\w+)\}/g, (whole, name: string) => (name in params ? value(params[name]) : whole));
 }
@@ -85,8 +95,18 @@ export function localized<T>(data: T, ...keys: string[]): T {
       const zh: unknown = desc.value;
       const text = typeof zh === 'string' || (Array.isArray(zh) && zh.length > 0 && zh.every((x) => typeof x === 'string'));
       if ((keys.length === 0 || keys.includes(key)) && text && desc.configurable) {
+        const arrayCache: Partial<Record<DictLang, string[]>> = {};
         Object.defineProperty(node, key, {
-          get: () => (typeof zh === 'string' ? tr(zh) : (zh as string[]).map((s) => tr(s))),
+          get: () => {
+            if (typeof zh === 'string') return tr(zh);
+            const raw = zh as string[];
+            if (current === 'zh') return raw;
+            const cached = arrayCache[current];
+            if (cached) return cached;
+            const translated = raw.map((s) => tr(s));
+            arrayCache[current] = translated;
+            return translated;
+          },
           set(value: unknown) {
             Object.defineProperty(this, key, { value, writable: true, enumerable: true, configurable: true });
           },

@@ -3,53 +3,115 @@ import { getLang, tr, type Lang } from '@/i18n';
 /** A calendar day as `YYYY-MM-DD`. Training is planned by local day, not by instant. */
 export type ISODate = string;
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-/** Inclusive UTC ms bounds for 4-digit ISO calendar years (`0000-01-01` .. `9999-12-31`). */
-const MIN_ISO_MS = -62167219200000;
-const MAX_ISO_MS = 253402214400000;
+/** Inclusive day-number bounds (days since 1970-01-01) for 4-digit ISO years `0000-01-01` .. `9999-12-31`. */
+const MIN_ISO_DAY = -719528;
+const MAX_ISO_DAY = 2932896;
 
-function utc(date: ISODate): number {
+/** Fast ASCII comparator for ISO `YYYY-MM-DD` strings, avoiding ICU `localeCompare`. */
+export function compareISODate(a: ISODate, b: ISODate): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Howard Hinnant's civil-to-days: whole days since 1970-01-01 (proleptic Gregorian). */
+function daysFromCivil(year: number, month: number, day: number): number {
+  let y = year;
+  let m = month;
+  if (m < 1 || m > 12) {
+    const q = Math.floor((m - 1) / 12);
+    y += q;
+    m -= q * 12;
+  }
+  const yAdj = m <= 2 ? y - 1 : y;
+  const era = Math.floor(yAdj / 400);
+  const yoe = yAdj - era * 400;
+  const doy = Math.floor((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + day - 1;
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146097 + doe - 719468;
+}
+
+/** Parses `YYYY-MM-DD` into an integer day number since 1970-01-01, or `NaN` if malformed. */
+export function dateToDayNum(date: ISODate): number {
+  if (date.length === 10 && date.charCodeAt(4) === 45 && date.charCodeAt(7) === 45) {
+    const c0 = date.charCodeAt(0) - 48;
+    const c1 = date.charCodeAt(1) - 48;
+    const c2 = date.charCodeAt(2) - 48;
+    const c3 = date.charCodeAt(3) - 48;
+    const c5 = date.charCodeAt(5) - 48;
+    const c6 = date.charCodeAt(6) - 48;
+    const c8 = date.charCodeAt(8) - 48;
+    const c9 = date.charCodeAt(9) - 48;
+    if (
+      (c0 | c1 | c2 | c3 | c5 | c6 | c8 | c9) >= 0 &&
+      c0 <= 9 &&
+      c1 <= 9 &&
+      c2 <= 9 &&
+      c3 <= 9 &&
+      c5 <= 9 &&
+      c6 <= 9 &&
+      c8 <= 9 &&
+      c9 <= 9
+    ) {
+      return daysFromCivil(c0 * 1000 + c1 * 100 + c2 * 10 + c3, c5 * 10 + c6, c8 * 10 + c9);
+    }
+    return NaN;
+  }
   const parts = date.split('-');
-  if (parts.length !== 3) return NaN;
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return NaN;
   const y = Number(parts[0]);
   const m = Number(parts[1]);
   const d = Number(parts[2]);
-  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return NaN;
-  return Date.UTC(y, m - 1, d);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return NaN;
+  return daysFromCivil(y, m, d);
 }
 
-function format(ms: number): ISODate {
-  if (!Number.isFinite(ms) || ms < MIN_ISO_MS || ms > MAX_ISO_MS) return '';
-  const dt = new Date(ms);
-  if (!Number.isFinite(dt.getTime())) return '';
-  return dt.toISOString().slice(0, 10);
+const pad2 = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+const pad4 = (n: number) => (n < 10 ? `000${n}` : n < 100 ? `00${n}` : n < 1000 ? `0${n}` : `${n}`);
+
+/** Howard Hinnant's days-to-civil: formats a day number since 1970-01-01 as `YYYY-MM-DD`, or `''` if out of bounds. */
+export function dayNumToDate(z: number): ISODate {
+  if (!Number.isFinite(z)) return '';
+  const day = Math.floor(z);
+  if (day < MIN_ISO_DAY || day > MAX_ISO_DAY) return '';
+  const zz = day + 719468;
+  const era = Math.floor(zz / 146097);
+  const doe = zz - era * 146097;
+  const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  const y = yoe + era * 400;
+  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  const mp = Math.floor((5 * doy + 2) / 153);
+  const d = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  const m = mp + (mp < 10 ? 3 : -9);
+  const year = y + (m <= 2 ? 1 : 0);
+  if (year < 0 || year > 9999) return '';
+  return `${pad4(year)}-${pad2(m)}-${pad2(d)}`;
 }
 
 /** The local calendar day of an instant. */
 export function toISODate(d: Date): ISODate {
   if (!Number.isFinite(d.getTime())) return '';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return `${pad4(d.getFullYear())}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 
 export function addDays(date: ISODate, n: number): ISODate {
   if (!Number.isFinite(n)) return '';
-  const base = utc(date);
+  const base = dateToDayNum(date);
   if (!Number.isFinite(base)) return '';
-  return format(base + n * DAY_MS);
+  return dayNumToDate(base + n);
 }
 
 /** Whole days from `a` to `b` (negative when `b` is earlier). */
 export function daysBetween(a: ISODate, b: ISODate): number {
-  const ua = utc(a);
-  const ub = utc(b);
-  if (!Number.isFinite(ua) || !Number.isFinite(ub)) return NaN;
-  return Math.round((ub - ua) / DAY_MS);
+  const da = dateToDayNum(a);
+  const db = dateToDayNum(b);
+  if (!Number.isFinite(da) || !Number.isFinite(db)) return NaN;
+  return db - da;
 }
 
 /** 1 = Monday … 7 = Sunday. */
 export function weekday(date: ISODate): number {
-  return ((new Date(utc(date)).getUTCDay() + 6) % 7) + 1;
+  const z = dateToDayNum(date);
+  // 1970-01-01 (z = 0) was Thursday (4).
+  return ((((z + 3) % 7) + 7) % 7) + 1;
 }
 
 export function mondayOf(date: ISODate): ISODate {

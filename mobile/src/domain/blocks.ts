@@ -135,7 +135,7 @@ export function advanceSuggestion(t: PlanTemplate, plan: PlanSettings, today: IS
   if (entry.declined?.includes(key)) return null;
 
   const from = calendarDate(plan, entry.start > pos.start ? entry.start : pos.start);
-  const sorted = [...touches].sort((a, b) => a.date.localeCompare(b.date));
+  const sorted = [...touches].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   const before = sorted.filter((r) => r.date < from).map((r) => r.value);
   const during = sorted.filter((r) => r.date >= from && r.date <= today).slice(-2);
   if (during.length < 2 || !during.every((r) => clearlyBetter(before, r.value))) return null;

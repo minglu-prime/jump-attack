@@ -1,4 +1,4 @@
-import { toISODate, type ISODate } from './dates';
+import { dateToDayNum, toISODate, type ISODate } from './dates';
 
 export function mean(xs: number[]): number {
   if (xs.length === 0) throw new Error('mean of empty list');
@@ -59,14 +59,86 @@ export type CmjSessionResult = { started_at: string; best: number; source?: 'man
  * `today` is null when CMJ hasn't been tested that day.
  */
 export function readinessOn(results: CmjSessionResult[], date: ISODate): { today: number | null; readiness: Readiness; dropPct: number } {
-  const dayOf = (r: { started_at: string }) => toISODate(new Date(r.started_at));
-  const todays = results.filter((r) => dayOf(r) === date);
-  if (todays.length === 0) return { today: null, readiness: 'unknown', dropPct: 0 };
-  const best = todays.reduce((a, b) => (b.best > a.best ? b : a));
+  const days = results.map((r) => toISODate(new Date(r.started_at)));
+  let best: CmjSessionResult | null = null;
+  for (let i = 0; i < results.length; i++) {
+    if (days[i] === date && (!best || results[i].best > best.best)) best = results[i];
+  }
+  if (!best) return { today: null, readiness: 'unknown', dropPct: 0 };
   // A typed-in result (a jump mat, My Jump) and one marked on video differ by more than the 5% fatigue line, so each
   // is read against its own kind only: one mis-marked video would otherwise drag the baseline down and hide fatigue.
-  const before = results.filter((r) => dayOf(r) < date && r.source === best.source).map((r) => r.best);
+  const before: number[] = [];
+  for (let i = 0; i < results.length; i++) {
+    if (days[i] < date && results[i].source === best.source) before.push(results[i].best);
+  }
   return { today: best.best, ...cmjReadiness(before, best.best) };
+}
+
+export type CmjIndex = {
+  /** Mathematically identical to `readinessOn(results, date).readiness` with dates parsed once. */
+  readinessOnDay: (dayNum: number) => Readiness;
+};
+
+type SourceBucket = { days: Int32Array; bests: Float64Array; sorted: boolean };
+
+/** Pre-parses CMJ session timestamps once for O(log C) per-day batch lookups (`target.ts poorDays`). */
+export function createCmjIndex(results: CmjSessionResult[], window = 7): CmjIndex {
+  const bestByDay = new Map<number, CmjSessionResult>();
+  const rawBySource = new Map<CmjSessionResult['source'], { days: number[]; bests: number[]; sorted: boolean }>();
+  for (let i = 0; i < results.length; i++) {
+    const r = results[i];
+    const day = dateToDayNum(toISODate(new Date(r.started_at)));
+    if (!Number.isFinite(day)) continue;
+    const prev = bestByDay.get(day);
+    if (!prev || r.best > prev.best) bestByDay.set(day, r);
+    let bucket = rawBySource.get(r.source);
+    if (!bucket) {
+      bucket = { days: [], bests: [], sorted: true };
+      rawBySource.set(r.source, bucket);
+    }
+    if (bucket.days.length > 0 && day < bucket.days[bucket.days.length - 1]) bucket.sorted = false;
+    bucket.days.push(day);
+    bucket.bests.push(r.best);
+  }
+  const bySource = new Map<CmjSessionResult['source'], SourceBucket>();
+  for (const [src, b] of rawBySource) {
+    bySource.set(src, { days: Int32Array.from(b.days), bests: Float64Array.from(b.bests), sorted: b.sorted });
+  }
+  return {
+    readinessOnDay(dayNum: number): Readiness {
+      const best = bestByDay.get(dayNum);
+      if (!best) return 'unknown';
+      const bucket = bySource.get(best.source);
+      if (!bucket) return 'unknown';
+      const { days, bests, sorted } = bucket;
+      let sum = 0;
+      let cnt = 0;
+      if (sorted) {
+        let lo = 0;
+        let hi = days.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (days[mid] < dayNum) lo = mid + 1;
+          else hi = mid;
+        }
+        const start = Math.max(0, lo - window);
+        cnt = lo - start;
+        if (cnt < 3) return 'unknown';
+        for (let i = start; i < lo; i++) sum += bests[i];
+      } else {
+        for (let i = days.length - 1; i >= 0 && cnt < window; i--) {
+          if (days[i] < dayNum) {
+            sum += bests[i];
+            cnt++;
+          }
+        }
+        if (cnt < 3) return 'unknown';
+      }
+      const baseline = sum / cnt;
+      const dropPct = (baseline - best.best) / baseline;
+      return dropPct > FATIGUE_DROP ? 'fatigued' : 'ready';
+    },
+  };
 }
 
 /** Whether a result was recorded on one of the `poor` days (days the athlete was in poor shape). */

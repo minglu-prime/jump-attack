@@ -1,9 +1,10 @@
-import { addDays, toISODate, type ISODate } from './dates';
-import { dayState, tolerance, warmupState, worstState, type BlockType, type DayState } from './dunk';
-import { loadNote, type DailyLoad } from './load';
-import { kneeStatus, type PainEntry } from './pain';
+import { createCmjIndex } from './assess';
+import { addDays, dateToDayNum, toISODate, type ISODate } from './dates';
+import { dayState, tolerance, WARMUP_MIN_SAMPLES, warmupState, worstState, type BlockType, type DayState } from './dunk';
+import { createLoadIndex, loadNote, type DailyLoad, type LoadIndex } from './load';
+import { createPainIndex, kneeStatus, type PainEntry } from './pain';
 import { dayReadiness } from './readiness';
-import type { RecoveryDay } from './recovery';
+import { createRecoveryIndex, type RecoveryDay } from './recovery';
 import { roundLoad, STOP_LOSS, velocityLoss, type LvProfile } from './vbt';
 
 import { decimal, localized, tr } from '@/i18n';
@@ -32,12 +33,28 @@ const sameLoad = (a: number, b: number) => Math.abs(a - b) < 0.01;
  */
 export function warmupOn(sets: VelocitySet[], date: ISODate): WarmupReading | null {
   const from = addDays(date, -WARMUP_WINDOW_DAYS);
-  const today = sets.filter((s) => s.load > 0 && dayOf(s) === date);
+  const parsed: { day: ISODate; load: number; v: number }[] = [];
+  const today: { load: number; v: number }[] = [];
+  for (let i = 0; i < sets.length; i++) {
+    const s = sets[i];
+    if (s.load <= 0) continue;
+    const day = dayOf(s);
+    parsed.push({ day, load: s.load, v: s.v });
+    if (day === date) today.push({ load: s.load, v: s.v });
+  }
+  if (today.length === 0) return null;
   let found: WarmupReading | null = null;
   for (const load of [...new Set(today.map((s) => s.load))].sort((a, b) => a - b)) {
-    const recent = sets.filter((s) => sameLoad(s.load, load) && dayOf(s) < date && dayOf(s) >= from).map((s) => s.v);
+    const recent: number[] = [];
+    for (let i = 0; i < parsed.length; i++) {
+      const p = parsed[i];
+      if (sameLoad(p.load, load) && p.day < date && p.day >= from) recent.push(p.v);
+    }
     if (recent.length === 0 || (found && recent.length <= found.n)) continue;
-    const v = Math.max(...today.filter((s) => sameLoad(s.load, load)).map((s) => s.v));
+    let v = -Infinity;
+    for (let i = 0; i < today.length; i++) {
+      if (sameLoad(today[i].load, load) && today[i].v > v) v = today[i].v;
+    }
     const mean = recent.reduce((s, x) => s + x, 0) / recent.length;
     found = { load, v, mean, n: recent.length, pct: v / mean, state: warmupState(v, recent) };
   }
@@ -83,18 +100,150 @@ export function readDay(inputs: DayInputs, date: ISODate, ignore?: 'cmj' | 'warm
   const kneeBad = knee?.light === 'red' || knee?.light === 'stop';
   if (kneeBad) reasons.push(...knee.reasons);
   const state = worstState(dayState(r), warmup?.state ?? 'unknown', kneeBad ? 'poor' : 'unknown');
-  // Load up to yesterday, so today's own session doesn't count against it.
-  const high = (inputs.loads ?? []).map((l) => loadNote(l.name, l.entries, addDays(date, -1))).filter((n) => n?.high);
-  if (high.length && (state === 'fair' || state === 'poor')) {
-    reasons.push(...high.map((n) => n!.text));
-    return { state: 'poor', reasons: [...new Set(reasons)], warmup };
+  if (state === 'fair' || state === 'poor') {
+    // Load up to yesterday, so today's own session doesn't count against it.
+    const yesterday = addDays(date, -1);
+    const high = (inputs.loads ?? []).map((l) => loadNote(l.name, l.entries, yesterday)).filter((n) => n?.high);
+    if (high.length) {
+      reasons.push(...high.map((n) => n!.text));
+      return { state: 'poor', reasons: [...new Set(reasons)], warmup };
+    }
   }
   return { state, reasons: [...new Set(reasons)], warmup };
 }
 
+type WarmupIndex = { stateOnDay: (dayNum: number) => DayState };
+
+function createWarmupIndex(sets: VelocitySet[]): WarmupIndex {
+  type Entry = { day: number; load: number; v: number };
+  const todayByDay = new Map<number, { load: number; v: number }[]>();
+  // Bucket by floor(load * 100): any two loads within `sameLoad` (< 0.01) lie in buckets k-1, k, or k+1.
+  const buckets = new Map<number, Entry[]>();
+  for (let i = 0; i < sets.length; i++) {
+    const s = sets[i];
+    if (s.load <= 0) continue;
+    const day = dateToDayNum(dayOf(s));
+    if (!Number.isFinite(day)) continue;
+    let dayList = todayByDay.get(day);
+    if (!dayList) {
+      dayList = [];
+      todayByDay.set(day, dayList);
+    }
+    dayList.push({ load: s.load, v: s.v });
+    const key = Math.floor(s.load * 100);
+    let b = buckets.get(key);
+    if (!b) {
+      b = [];
+      buckets.set(key, b);
+    }
+    b.push({ day, load: s.load, v: s.v });
+  }
+  for (const b of buckets.values()) b.sort((a, c) => a.day - c.day);
+
+  const lowerBoundEntry = (arr: Entry[], target: number) => {
+    let lo = 0;
+    let hi = arr.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (arr[mid].day < target) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+
+  return {
+    stateOnDay(dayNum: number): DayState {
+      const today = todayByDay.get(dayNum);
+      if (!today || today.length === 0) return 'unknown';
+      const loads = [...new Set(today.map((s) => s.load))].sort((a, b) => a - b);
+      const fromDay = dayNum - WARMUP_WINDOW_DAYS;
+      let bestN = 0;
+      let bestState: DayState = 'unknown';
+      for (let li = 0; li < loads.length; li++) {
+        const load = loads[li];
+        const key = Math.floor(load * 100);
+        let cnt = 0;
+        let sum = 0;
+        for (let bk = key - 1; bk <= key + 1; bk++) {
+          const arr = buckets.get(bk);
+          if (!arr) continue;
+          const lo = lowerBoundEntry(arr, fromDay);
+          const hi = lowerBoundEntry(arr, dayNum);
+          for (let j = lo; j < hi; j++) {
+            if (sameLoad(arr[j].load, load)) {
+              sum += arr[j].v;
+              cnt++;
+            }
+          }
+        }
+        if (cnt === 0 || cnt <= bestN) continue;
+        let v = -Infinity;
+        for (let j = 0; j < today.length; j++) {
+          if (sameLoad(today[j].load, load) && today[j].v > v) v = today[j].v;
+        }
+        bestN = cnt;
+        if (cnt < WARMUP_MIN_SAMPLES) {
+          bestState = 'unknown';
+        } else {
+          const ratio = v / (sum / cnt);
+          bestState = ratio >= 0.95 ? 'good' : ratio >= 0.9 ? 'fair' : 'poor';
+        }
+      }
+      return bestState;
+    },
+  };
+}
+
 /** Days among `dates` that were poor and so stay out of progress trends. */
 export function poorDays(inputs: DayInputs, dates: ISODate[], ignore?: 'cmj' | 'warmup'): Set<ISODate> {
-  return new Set([...new Set(dates)].filter((d) => readDay(inputs, d, ignore).state === 'poor'));
+  const uniqueDates = [...new Set(dates)];
+  if (uniqueDates.length === 0) return new Set();
+  const cmjIdx = ignore === 'cmj' ? null : createCmjIndex(inputs.cmj);
+  const recIdx = createRecoveryIndex(inputs.recovery);
+  const warmupIdx = ignore === 'warmup' ? null : createWarmupIndex(inputs.warmups);
+  const painIdx = createPainIndex(inputs.pain ?? []);
+  const loads = inputs.loads ?? [];
+  let loadIdxs: LoadIndex[] | null = null;
+  let maxDay = -Infinity;
+  const parsedDays = new Int32Array(uniqueDates.length);
+  for (let i = 0; i < uniqueDates.length; i++) {
+    const d = dateToDayNum(uniqueDates[i]);
+    parsedDays[i] = Number.isFinite(d) ? d : -2147483648;
+    if (Number.isFinite(d) && d > maxDay) maxDay = d;
+  }
+  const out = new Set<ISODate>();
+  for (let i = 0; i < uniqueDates.length; i++) {
+    const dayNum = parsedDays[i];
+    if (dayNum === -2147483648) continue;
+    if (painIdx.isBadOnDay(dayNum)) {
+      out.add(uniqueDates[i]);
+      continue;
+    }
+    const cReadiness = cmjIdx ? cmjIdx.readinessOnDay(dayNum) : 'unknown';
+    const rStatus = recIdx.statusOnDay(dayNum);
+    let baseState: DayState;
+    if (cReadiness === 'fatigued' || rStatus === 'poor') baseState = 'poor';
+    else if (rStatus === 'fair') baseState = 'fair';
+    else if (rStatus === 'good' || cReadiness === 'ready') baseState = 'good';
+    else baseState = 'unknown';
+
+    const wState = warmupIdx ? warmupIdx.stateOnDay(dayNum) : 'unknown';
+    const state = worstState(baseState, wState);
+    if (state === 'poor') {
+      out.add(uniqueDates[i]);
+      continue;
+    }
+    if (state === 'fair' && loads.length > 0) {
+      if (!loadIdxs) loadIdxs = loads.map((l) => createLoadIndex(l.entries, maxDay - 1));
+      for (let li = 0; li < loadIdxs.length; li++) {
+        if (loadIdxs[li].isHighOnDay(dayNum - 1)) {
+          out.add(uniqueDates[i]);
+          break;
+        }
+      }
+    }
+  }
+  return out;
 }
 
 /** Which signal a test must not be judged by: its own. */

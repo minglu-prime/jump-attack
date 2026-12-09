@@ -210,8 +210,22 @@ function median(xs: number[]): number {
  */
 export function flightCurve(events: JumpEvents[], captureFps: number, from: number, to: number): number[] {
   const out: number[] = [];
+  let sortedNonOverlap = true;
+  for (let i = 1; i < events.length; i++) {
+    if (events[i].takeoff < events[i - 1].landing) {
+      sortedNonOverlap = false;
+      break;
+    }
+  }
+  let ei = 0;
   for (let f = from; f <= to; f++) {
-    const e = events.find((j) => f >= j.takeoff && f < j.landing);
+    let e: JumpEvents | undefined;
+    if (sortedNonOverlap) {
+      while (ei < events.length && events[ei].landing <= f) ei++;
+      if (ei < events.length && f >= events[ei].takeoff && f < events[ei].landing) e = events[ei];
+    } else {
+      e = events.find((j) => f >= j.takeoff && f < j.landing);
+    }
     if (!e) {
       out.push(0);
       continue;

@@ -80,6 +80,27 @@ describe('force-velocity profile', () => {
     expect(h(s)).toBeGreaterThan(h(s * 1.1));
   });
 
+  it('solves the exact Samozino cubic without clamping at extreme power levels', () => {
+    // At low power (0.25 W/kg, hpo 0.4 m) the true optimal slope lies below -380, where bounded [-200, -0.5] clamped.
+    for (const [pmax, hpo] of [
+      [0.25, 0.4],
+      [10, 0.3],
+      [25.6, 0.4],
+      [60, 0.5],
+      [150, 0.6],
+    ]) {
+      const s = optimalSlope(pmax, hpo);
+      const h = (slope: number) => {
+        const { f0, v0 } = profileFromPower(pmax, slope);
+        return maxJumpHeight(f0, v0, hpo);
+      };
+      expect(s).toBeLessThan(0);
+      expect(h(s)).toBeGreaterThan(h(s * 0.99));
+      expect(h(s)).toBeGreaterThan(h(s * 1.01));
+    }
+    expect(optimalSlope(0.25, 0.4)).toBeLessThan(-350);
+  });
+
   it('predicts the measured unloaded jump from the fitted line', () => {
     expect(maxJumpHeight(32, 3.2, HPO) * 100).toBeCloseTo(jumps[0].heightCm, 1);
   });

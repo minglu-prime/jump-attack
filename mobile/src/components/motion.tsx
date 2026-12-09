@@ -312,22 +312,35 @@ export function CountUp({
   // The number on screen between rolls: where the next roll starts.
   const [settled, setSettled] = useState(from);
   if (heard === true && settled !== value) setSettled(value);
+  // Rolling frames keep the final value's precision, so the number never grows a digit and shifts the line.
+  const quantize = (x: number) => (Number.isInteger(value) ? Math.round(x) : Math.round(x * 10) / 10);
   const last = useRef(from);
+  const lastRounded = useRef<number | null>(null);
   useEffect(() => {
     if (reduce !== false) {
       // Shown at once; a later roll (motion back on) starts from here, not from a stale start.
       if (heard) last.current = value;
       return;
     }
+    if (last.current === value) {
+      // Nothing to roll (e.g. `from === value`): skip starting a 600 ms JS-driven timer.
+      return;
+    }
+    lastRounded.current = null;
     const v = new Animated.Value(last.current);
     const id = v.addListener(({ value: x }) => {
       last.current = x;
-      setShown(x);
+      const q = Number.isInteger(value) ? Math.round(x) : Math.round(x * 10) / 10;
+      if (q !== lastRounded.current) {
+        lastRounded.current = q;
+        setShown(x);
+      }
     });
     const a = Animated.timing(v, { toValue: value, duration: motion.count, easing: ease, useNativeDriver: false });
     a.start(({ finished }) => {
       if (!finished) return;
       last.current = value;
+      lastRounded.current = null;
       setSettled(value);
       setShown(null);
     });
@@ -336,8 +349,7 @@ export function CountUp({
       v.removeListener(id);
     };
   }, [reduce, heard, value]);
-  // Rolling frames keep the final value's precision, so the number never grows a digit and shifts the line.
-  const frame = (x: number) => format(Number.isInteger(value) ? Math.round(x) : Math.round(x * 10) / 10);
+  const frame = (x: number) => format(quantize(x));
   // Before the first frame of a roll, the number it rolls from; with the setting unknown, the same (nothing jumps back).
   const text = reduce === true ? format(value) : shown != null ? frame(shown) : settled === value ? format(value) : frame(settled);
   return render ? render(text) : <Text style={style}>{text}</Text>;

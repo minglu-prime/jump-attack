@@ -5,13 +5,12 @@ import { daysBetween, toISODate, type ISODate } from '@/domain/dates';
 import { ladder } from '@/domain/dropJump';
 import { bestEachDay, diagnose, type DunkDiagnosis, type DunkInput } from '@/domain/dunk';
 import { fvProfile, pushOff } from '@/domain/fvp';
-import { APPROACH_TOUCH } from '@/domain/metrics';
 import { pctOf1rm } from '@/domain/vbt';
 
 import { listBodyMass } from './bodyMass';
 import { listDropJumps, listLoadedJumps, profileSessions } from './jumps';
-import { listMetricResults, listSessionResults, type Athlete } from './repo';
-import { latestTouchMethod, latestTouchSpread, touchOffsetFor } from './touch';
+import { listSessionResults, type Athlete } from './repo';
+import { loadTouchSummary } from './touch';
 import { current1rm, listTested1rm, listVbtSets, sessionEstimates, TESTED_MAX_AGE_DAYS, type Current1rm } from './vbt';
 
 const SQUAT_LIFT = 'vbt_squat';
@@ -65,27 +64,29 @@ function dropUndefined<T extends object>(o: T): Partial<T> {
 
 /** Every result the dunk diagnosis reads, oldest first. */
 export async function loadDunkInputs(db: SQLiteDatabase, athlete: Athlete): Promise<DunkInput> {
-  const [cmjs, sjs, touches, squat, drops, loaded, touchOffsetCm, approachMethod, approachSpread] = await Promise.all([
+  const [cmjs, sjs, touchSummary, squat, drops, loaded, weighIns] = await Promise.all([
     listSessionResults(db, athlete.id, 'cmj'),
     listSessionResults(db, athlete.id, 'sj'),
-    listMetricResults(db, athlete.id, APPROACH_TOUCH),
+    loadTouchSummary(db, athlete.id),
     squat1rmHistory(db, athlete.id),
     listDropJumps(db, athlete.id),
     listLoadedJumps(db, athlete.id),
-    touchOffsetFor(db, athlete.id),
-    latestTouchMethod(db, athlete.id),
-    latestTouchSpread(db, athlete.id),
+    listBodyMass(db, athlete.id),
   ]);
+  const { results: touches, touchOffsetCm, approachMethod, approachSpread } = touchSummary;
 
   const ladders = new Map<string, typeof drops>();
-  for (const j of drops) ladders.set(j.session_id, [...(ladders.get(j.session_id) ?? []), j]);
+  for (const j of drops) {
+    const list = ladders.get(j.session_id);
+    if (list) list.push(j);
+    else ladders.set(j.session_id, [j]);
+  }
   const dropJumps = [...ladders.values()].flatMap((js) => {
     const best = ladder(js).best;
     return best ? [{ rsi: best.rsi, contactMs: best.contactMs }] : [];
   });
 
   // Each squat against the weigh-in nearest its day; the profile's body mass where there is none.
-  const weighIns = await listBodyMass(db, athlete.id);
   const squatMassKg = squat.map((q) => massNear(weighIns, q.at));
 
   const hpo = athlete.leg_length_cm != null && athlete.squat_height_cm != null ? pushOff(athlete.leg_length_cm, athlete.squat_height_cm) : null;

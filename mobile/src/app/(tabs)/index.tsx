@@ -1,4 +1,4 @@
-import { Link, router, useFocusEffect, type Href } from 'expo-router';
+import { Link, router, type Href } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -14,8 +14,6 @@ import { ReachHero } from '@/components/ReachHero';
 import { AdjustmentNote } from '@/components/training';
 import { useDemoActions, useTabTopEdges } from '@/components/DemoBanner';
 import { Button, Card, LoadFailed, Loading } from '@/components/ui';
-import { loadDiagnosis } from '@/db/dunk';
-import { listDunkAttempts } from '@/db/dunkAttempts';
 import { listPain, setPain } from '@/db/pain';
 import { dayState, RIM_CM, type DayState, type DunkDiagnosis } from '@/domain/dunk';
 import { addDays, shortDate, type ISODate } from '@/domain/dates';
@@ -25,65 +23,82 @@ import { nextSession, planDay, planFinished } from '@/domain/plan';
 import { CATEGORIES, SUPPORT_CATEGORIES, type CategoryDef } from '@/domain/metrics';
 import { tr } from '@/i18n';
 import { useAthlete } from '@/state/athlete';
+import {
+  athleteProfileKey,
+  bumpDbVersion,
+  cachedDiagnosis,
+  cachedDunkAttempts,
+  cachedPain,
+  cachedReadiness,
+  cachedTraining,
+} from '@/state/dbCache';
 import { loadGoalSummary } from '@/state/goal';
-import { beginWorkout, loadReadiness, loadTraining, sessionFor, todayISO, type DayReadiness, type TrainingData } from '@/state/training';
+import { useSyncEpoch } from '@/state/sync';
+import { beginWorkout, sessionFor, todayISO, type DayReadiness, type TrainingData } from '@/state/training';
+import { useAsyncLoad } from '@/state/useAsyncLoad';
 import { colors, radius, text } from '@/theme';
 
 type Goal = { diagnosis: DunkDiagnosis; state: DayState; attempts: AttemptSummary | null; due: GoalText; readiness: DayReadiness; training: TrainingData | null };
+type HomeData = { goal: Goal; pain: PainEntry[] };
+
+const MAIN_CATEGORIES = CATEGORIES.filter((c) => !SUPPORT_CATEGORIES.includes(c.key));
+const SUPPORT_CATEGORY_LIST = CATEGORIES.filter((c) => SUPPORT_CATEGORIES.includes(c.key));
 
 /** Leads with how far the athlete is from dunking; every module below serves that. */
 export default function Home() {
   const db = useSQLiteContext();
   const { current, error: athleteError, reload: reloadAthlete } = useAthlete();
+  const syncEpoch = useSyncEpoch();
   const topEdges = useTabTopEdges();
   const demo = useDemoActions();
-  const [goal, setGoal] = useState<Goal | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
-  const [pain, setPainEntries] = useState<PainEntry[]>([]);
   const today = todayISO();
-  const main = CATEGORIES.filter((c) => !SUPPORT_CATEGORIES.includes(c.key));
-  const support = CATEGORIES.filter((c) => SUPPORT_CATEGORIES.includes(c.key));
+  const openMe = useCallback(() => router.push('/me'), []);
 
-  const load = useCallback(async () => {
-    if (!current) return;
-    const today = todayISO();
-    try {
-      const [diagnosis, readiness, attempts, training, entries] = await Promise.all([
-        loadDiagnosis(db, current),
-        loadReadiness(db, current.id, today),
-        listDunkAttempts(db, current.id),
-        loadTraining(db, current.id),
-        listPain(db, current.id),
-      ]);
-      setPainEntries(entries);
-      setGoal({
+  const load = useCallback(async (): Promise<HomeData> => {
+    const athlete = current!;
+    const day = todayISO();
+    const [diagnosis, readiness, attempts, training, entries] = await Promise.all([
+      cachedDiagnosis(db, athlete, syncEpoch),
+      cachedReadiness(db, athlete.id, day, syncEpoch),
+      cachedDunkAttempts(db, athlete.id, syncEpoch),
+      cachedTraining(db, athlete.id, syncEpoch),
+      cachedPain(db, athlete.id, syncEpoch),
+    ]);
+    const due = await loadGoalSummary(db, athlete, diagnosis, day);
+    return {
+      pain: entries,
+      goal: {
         diagnosis,
         state: dayState(readiness),
         // The goal setup first; practice at a lower rim or with a smaller ball when that is all there is.
-        attempts: attemptSummary(attempts, { rimCm: current.rim_height_cm ?? RIM_CM, ball: 'basketball' }) ?? attemptSummary(attempts),
-        due: await loadGoalSummary(db, current, diagnosis, today),
+        attempts: attemptSummary(attempts, { rimCm: athlete.rim_height_cm ?? RIM_CM, ball: 'basketball' }) ?? attemptSummary(attempts),
+        due,
         readiness,
         training,
-      });
-      setError(null);
-    } catch (e) {
-      setError(String(e));
-    }
-  }, [db, current]);
+      },
+    };
+  }, [db, current, syncEpoch]);
 
-  useFocusEffect(
-    useCallback(() => {
-      load();
-    }, [load]),
-  );
+  const { data: loaded, error, reload, setData: setLoaded } = useAsyncLoad<HomeData>({
+    enabled: current != null,
+    scopeKey: current ? `${current.id}:${today}` : null,
+    cacheKey: current ? `home:${athleteProfileKey(current)}:${today}` : null,
+    db,
+    syncEpoch,
+    load,
+  });
+
+  const goal = loaded?.goal ?? null;
+  const pain = loaded?.pain ?? [];
 
   // Same as the training tab's start: begin (or reopen) today's workout with today's readiness, then open it.
   async function openToday(training: TrainingData) {
     setStarting(true);
     try {
       await beginWorkout(db, training, today);
+      bumpDbVersion(db);
       router.push({ pathname: '/workout/[date]', params: { date: today } });
     } catch (e) {
       Alert.alert(tr('无法开始训练'), String(e));
@@ -96,10 +111,10 @@ export default function Home() {
   return (
     <SafeAreaView style={styles.screen} edges={topEdges}>
       <ScrollView contentContainerStyle={styles.content}>
-        {shownError ? <LoadFailed title={tr('首页没加载出来')} error={shownError} onRetry={() => (athleteError ? void reloadAthlete() : void load())} /> : !goal && <Loading />}
+        {shownError ? <LoadFailed title={tr('首页没加载出来')} error={shownError} onRetry={() => (athleteError ? void reloadAthlete() : reload())} /> : !goal && <Loading />}
         {goal && (
           <View style={styles.goal}>
-            <ReachHero diagnosis={goal.diagnosis} standingReach={current?.standing_reach_cm ?? null} name={current?.name ?? ''} onSwitchAthlete={() => router.push('/me')} />
+            <ReachHero diagnosis={goal.diagnosis} standingReach={current?.standing_reach_cm ?? null} name={current?.name ?? ''} onSwitchAthlete={openMe} />
             {goal.diagnosis.touch.value == null && current?.is_demo !== 1 && (
               <Card style={{ gap: 12 }}>
                 <Text style={text.heading}>{tr('还没有摸高记录')}</Text>
@@ -130,8 +145,15 @@ export default function Home() {
             entries={pain}
             today={today}
             onPick={async (score) => {
-              await setPain(db, current.id, { date: today, kind: 'morning', score });
-              setPainEntries(await listPain(db, current.id));
+              try {
+                await setPain(db, current.id, { date: today, kind: 'morning', score });
+                bumpDbVersion(db);
+                const nextPain = await listPain(db, current.id);
+                setLoaded((prev) => (prev ? { ...prev, pain: nextPain } : prev));
+              } catch (e) {
+                console.error('Could not save morning knee pain:', e);
+                Alert.alert(tr('保存失败'), String(e));
+              }
             }}
           />
         )}
@@ -140,7 +162,7 @@ export default function Home() {
           <Text style={text.section}>{tr('训练和测试')}</Text>
           {goal && <DayStateRow state={goal.state} />}
           <View style={styles.list}>
-            {main.map((c) => (
+            {MAIN_CATEGORIES.map((c) => (
               <ModuleRow key={c.key} category={c} />
             ))}
             <PressScale accessibilityLabel={tr('辅助')} accessibilityState={{ expanded: supportOpen }} style={styles.support} onPress={() => {
@@ -151,14 +173,14 @@ export default function Home() {
               <View style={{ flex: 1, gap: 2 }}>
                 <Text style={styles.supportTitle}>{tr('辅助')}</Text>
                 <Text style={styles.moduleSub} numberOfLines={1}>
-                  {support.map((c) => c.name).join(' · ')}
+                  {SUPPORT_CATEGORY_LIST.map((c) => c.name).join(' · ')}
                 </Text>
               </View>
               <Turn open={supportOpen} turned={90}>
                 <Icon name="chevronRight" size={18} color={colors.textMuted} />
               </Turn>
             </PressScale>
-            {supportOpen && support.map((c) => <ModuleRow key={c.key} category={c} />)}
+            {supportOpen && SUPPORT_CATEGORY_LIST.map((c) => <ModuleRow key={c.key} category={c} />)}
           </View>
         </Rise>
       </ScrollView>

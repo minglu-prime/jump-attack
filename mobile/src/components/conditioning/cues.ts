@@ -47,30 +47,50 @@ export function useCues(): Cues {
 const STALE_S = 1.5;
 
 /**
- * Seconds since `zeroAt` (a Date.now() timestamp), refreshed ten times a second, firing each cue as its time passes.
- * Time comes from the wall clock, not from counting ticks, so the clock does not drift when JS is busy.
- * Pass `zeroAt = null` to stop.
+ * Seconds since `zeroAt` (a Date.now() timestamp), firing audio/voice cues at 50 ms precision while throttling
+ * React state updates to `stepMs` (defaults to 100 ms / 10 Hz, or pass e.g. `1000` for MM:SS clocks or a function
+ * of elapsed seconds). Pass `zeroAt = null` to stop.
  */
-export function useTimeline(zeroAt: number | null, cues: Cue[], player: Cues): number {
+export function useTimeline(
+  zeroAt: number | null,
+  cues: Cue[],
+  player: Cues,
+  stepMs: number | ((elapsedS: number) => number) = 100,
+): number {
   const [now, setNow] = useState(() => Date.now());
   const next = useRef(0);
+  const lastBucket = useRef<string | null>(null);
+  const stepRef = useRef(stepMs);
+
+  useEffect(() => {
+    stepRef.current = stepMs;
+  }, [stepMs]);
 
   useEffect(() => {
     next.current = 0;
+    lastBucket.current = null;
   }, [zeroAt, cues]);
 
   useEffect(() => {
     if (zeroAt == null) return;
     const tick = () => {
       const t = Date.now();
-      const elapsed = (t - zeroAt) / 1000;
+      const elapsedMs = t - zeroAt;
+      const elapsed = elapsedMs / 1000;
       while (next.current < cues.length && cues[next.current].at <= elapsed) {
         const c = cues[next.current++];
         if (elapsed - c.at > STALE_S) continue;
         if (c.kind === 'say') player.say(c.text ?? '');
         else player[c.kind]();
       }
-      setNow(t);
+      const rawStep = typeof stepRef.current === 'function' ? stepRef.current(elapsed) : stepRef.current;
+      const step = Math.max(50, rawStep);
+      // Key includes sign of elapsed so crossing t = 0 (countdown -> start) always renders immediately.
+      const bucket = `${elapsed < 0 ? '-' : '+'}:${Math.floor(elapsedMs / step)}`;
+      if (bucket !== lastBucket.current) {
+        lastBucket.current = bucket;
+        setNow(t);
+      }
     };
     tick();
     const id = setInterval(tick, 50);

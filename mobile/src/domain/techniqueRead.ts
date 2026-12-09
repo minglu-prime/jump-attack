@@ -50,6 +50,7 @@ export function coarseStep(captureFps: number): number {
 export function coarseFrames(at: number, total: number, step: number, reach = Infinity): { forward: number[]; backward: number[] } {
   const forward: number[] = [];
   const backward: number[] = [];
+  if (!Number.isFinite(step) || step <= 0) return { forward, backward };
   for (let f = at; f < total && f - at < reach; f += step) forward.push(f);
   for (let f = at; f >= 0 && at - f < reach; f -= step) backward.push(f);
   return { forward, backward };
@@ -108,14 +109,21 @@ export function denseSquares(coarse: PoseFrame[], target: Pt, frames: number[]):
   // Lengths vary a little frame to frame with the model's jitter: the median keeps the square steady.
   const lengths = path.map((q) => q.length).sort((a, b) => a - b);
   const length = lengths[lengths.length >> 1];
-  return frames.map((f) => {
-    let j = path.findIndex((q) => q.frame >= f);
-    if (j < 0) j = path.length - 1;
+  const out = new Array<Square>(frames.length);
+  const lastIdx = path.length - 1;
+  let j = 0;
+  let prevF = -Infinity;
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    if (f < prevF) j = 0;
+    prevF = f;
+    while (j < lastIdx && path[j].frame < f) j++;
     const b = path[j];
     const a = j > 0 ? path[j - 1] : b;
     const u = b.frame === a.frame ? 0 : Math.max(0, Math.min(1, (f - a.frame) / (b.frame - a.frame)));
-    return squareAround({ x: a.hip.x + (b.hip.x - a.hip.x) * u, y: a.hip.y + (b.hip.y - a.hip.y) * u }, length);
-  });
+    out[i] = squareAround({ x: a.hip.x + (b.hip.x - a.hip.x) * u, y: a.hip.y + (b.hip.y - a.hip.y) * u }, length);
+  }
+  return out;
 }
 
 /**
@@ -128,8 +136,11 @@ export function planWindow(
   target: Pt,
 ): { ok: true; win: { from: number; to: number; target: Pt } } | { ok: false; problem: Extract<TechniqueProblem, 'no-athlete' | 'no-jump'> } {
   // findJumpWindow needs five frames of the athlete too, but can't say which of the two went wrong.
-  if (pickAthlete(coarse, target).filter(Boolean).length < 5) return { ok: false, problem: 'no-athlete' };
-  const win = findJumpWindow(coarse, fps, { ...JUMP_WINDOW, target });
+  const track = pickAthlete(coarse, target);
+  let count = 0;
+  for (let i = 0; i < track.length; i++) if (track[i]) count++;
+  if (count < 5) return { ok: false, problem: 'no-athlete' };
+  const win = findJumpWindow(coarse, fps, { ...JUMP_WINDOW, target, track });
   return win ? { ok: true, win } : { ok: false, problem: 'no-jump' };
 }
 

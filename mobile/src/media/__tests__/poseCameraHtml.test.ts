@@ -240,10 +240,68 @@ describe('the camera page', () => {
   it('swaps a back camera of several lenses for the single wide lens, which keeps one scale through a take', async () => {
     const cam = await openCamera({ devices: [FRONT, TRIPLE, WIDE, ULTRA] });
     await cam.advance(200);
-    // The phone's names, shortest first: the front camera is tried and turned away by the way it faces.
-    expect(cam.opened.map((o) => o.stream.track.device.deviceId)).toEqual(['triple', 'front', 'wide']);
-    expect(cam.opened.map((o) => o.stream.track.stopped)).toEqual([true, true, false]);
+    // Front-labeled cameras are sorted after back cameras so hardware doesn't waste time opening the front lens.
+    expect(cam.opened.map((o) => o.stream.track.device.deviceId)).toEqual(['triple', 'wide']);
+    expect(cam.opened.map((o) => o.stream.track.stopped)).toEqual([true, false]);
     expect(cam.all('camera')[0]).toMatchObject({ label: '后置相机', physical: true });
+  });
+
+  it('caches the verified physical wide deviceId in localStorage to skip multi-lens probing on subsequent opens', async () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    };
+    // First open probes and caches 'wide'.
+    const origLS = (globalThis as Record<string, unknown>).localStorage;
+    try {
+      const devices = [FRONT, TRIPLE, WIDE, ULTRA];
+      const openWithCache = async () => {
+        const video = new FakeCameraVideo(() => ({ people: [athlete], luma: lit([athlete], 60, 150) }));
+        const opened: Camera['opened'] = [];
+        const mediaDevices = {
+          async getUserMedia(constraints: Camera['opened'][0]['constraints']) {
+            const v = constraints.video as { deviceId?: { exact: string }; facingMode?: { ideal: string } };
+            const device = v.deviceId
+              ? devices.find((d) => d.deviceId === v.deviceId!.exact)!
+              : [...devices].sort((a, b) => a.zoomMin - b.zoomMin).find((d) => d.facing === 'environment')!;
+            const stream = new FakeStream(new FakeTrack(device));
+            opened.push({ constraints, stream });
+            return stream;
+          },
+          async enumerateDevices() {
+            return devices.map((d) => ({ kind: 'videoinput', deviceId: d.deviceId, label: d.label }));
+          },
+        };
+        const page = runPage(poseCameraHtml({ bg: '#000', accent: '#f80', pose: false }), {
+          elements: { video, overlay: new FakeCanvas() },
+          globals: {
+            navigator: { mediaDevices },
+            MediaRecorder: FakeRecorder,
+            localStorage: storage,
+            Date: { now: () => 0 },
+            btoa: (s: string) => Buffer.from(s, 'binary').toString('base64'),
+          },
+        });
+        // Attach localStorage on window too (browser semantics).
+        page.win.localStorage = storage;
+        await flush();
+        return { page, opened };
+      };
+      // Pass localStorage on window before running script by injecting via globals + window proxy:
+      // Actually runPage sets window: win; so let's seed globalThis.localStorage for window.localStorage fallback or pass via globals.
+      (globalThis as Record<string, unknown>).localStorage = storage;
+      const first = await openWithCache();
+      expect(first.opened.map((o) => o.stream.track.device.deviceId)).toEqual(['triple', 'wide']);
+      expect(store.size).toBeGreaterThan(0);
+
+      // Second open uses cached 'wide' directly in 1 hardware open!
+      const second = await openWithCache();
+      expect(second.opened.map((o) => o.stream.track.device.deviceId)).toEqual(['wide']);
+    } finally {
+      (globalThis as Record<string, unknown>).localStorage = origLS;
+    }
   });
 
   it('keeps the camera of several lenses when no single lens opens, and says so', async () => {

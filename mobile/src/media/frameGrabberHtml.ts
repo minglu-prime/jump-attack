@@ -120,6 +120,9 @@ export function frameGrabberHtml(o: GrabberOptions): string {
   video.addEventListener('error', function () { post({ type: 'error', message: '视频打不开：' + (video.error && video.error.message || '格式不支持') }); });
   video.addEventListener('loadedmetadata', function () {
     W = video.videoWidth; H = video.videoHeight; duration = video.duration;
+    if (!(W > 0 && H > 0 && Number.isFinite(duration) && duration > 0)) {
+      return post({ type: 'error', message: '视频打不开：' + '格式不支持' });
+    }
     seekTo(Math.min(0.05, duration / 2)).then(function () {
       try { wctx.drawImage(video, 0, 0, 1, 1); wctx.getImageData(0, 0, 1, 1); } catch (e) {
         // A file:// video can count as another origin and lock the canvas. Loaded as a blob it is this page's own.

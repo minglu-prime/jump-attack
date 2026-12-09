@@ -146,15 +146,26 @@ export function stanceRuns(s: { t: number; y: number }[], still: number): Run[] 
 
 /** The floor's height at each sample: its run's where it stands, moving steadily from one run to the next between them. */
 function floorLevels(s: { t: number }[], runs: Run[]): number[] {
-  return s.map((q, k) => {
-    const after = runs.findIndex((r) => r.b >= k);
-    if (after < 0) return runs[runs.length - 1].y;
+  const out = new Array<number>(s.length);
+  const lastRunY = runs[runs.length - 1].y;
+  let after = 0;
+  for (let k = 0; k < s.length; k++) {
+    while (after < runs.length && runs[after].b < k) after++;
+    if (after >= runs.length) {
+      out[k] = lastRunY;
+      continue;
+    }
     const r = runs[after];
-    if (k >= r.a || after === 0) return r.y;
+    if (k >= r.a || after === 0) {
+      out[k] = r.y;
+      continue;
+    }
     const prev = runs[after - 1];
-    const u = (q.t - s[prev.b].t) / (s[r.a].t - s[prev.b].t);
-    return prev.y + (r.y - prev.y) * u;
-  });
+    const dt = s[r.a].t - s[prev.b].t;
+    const u = dt > 0 ? (s[k].t - s[prev.b].t) / dt : 0;
+    out[k] = prev.y + (r.y - prev.y) * u;
+  }
+  return out;
 }
 
 /**
@@ -212,7 +223,8 @@ export function findPoseJumps(
     }
     if (!(right >= left)) left = right = known[k].foot.x;
     // The leg there, straight: a squat shortens it, so the longest of the run's, or the clip's where the run is short.
-    const local = max(...legs);
+    let local = -Infinity;
+    for (let li = 0; li < legs.length; li++) if (legs[li] > local) local = legs[li];
     return { y: r ? r.y : known[k].foot.y, left, right, stature: max(local, legs.length >= 3 ? local : leg) / LEG_OF_STATURE };
   };
 
@@ -237,13 +249,18 @@ export function findPoseJumps(
     const longest = known[j + 1].t - known[a - 1].t;
     const shortest = known[j].t - known[a].t;
     if (longest < MIN_FLIGHT_S || shortest > MAX_FLIGHT_S) continue;
-    if (max(...lift.slice(a, j + 1)) < JUMP_LIFT_LEG) continue;
+    let maxLift = -Infinity;
+    let apexFootY = Infinity;
+    for (let k = a; k <= j; k++) {
+      if (lift[k] > maxLift) maxLift = lift[k];
+      if (known[k].foot.y < apexFootY) apexFootY = known[k].foot.y;
+    }
+    if (maxLift < JUMP_LIFT_LEG) continue;
     // Back from the first sample up to the last within `DOWN_LEG`: one between the two thresholds may be up already.
     let last = a - 1;
     while (last > 0 && lift[last] > DOWN_LEG && !up[last - 1]) last--;
     // True ballistic jump check:
     // 1. Feet must rise clearly above BOTH adjacent floor levels (rejects climbing up onto a box & monotonic depth walks).
-    const apexFootY = min(...known.slice(a, j + 1).map((q) => q.foot.y));
     if (min(floor[last], floor[j + 1]) - apexFootY < DOWN_LEG * leg) continue;
     // 2. Hips must also rise ballistically above the takeoff→landing hip chord (rejects flat-hip walking & foot glitches).
     const hipA = hipYOf(known[last].p);

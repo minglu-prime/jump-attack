@@ -1,4 +1,4 @@
-import { router, useFocusEffect } from 'expo-router';
+import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -11,7 +11,6 @@ import { FadeIn, Swap } from '@/components/motion';
 import { useTabTopEdges } from '@/components/DemoBanner';
 import { Button, Card, LoadFailed, Loading } from '@/components/ui';
 import { newSessionId } from '@/db/repo';
-import { listPain } from '@/db/pain';
 import { insertDeload } from '@/db/training';
 import { addDays, daysBetween, shortDate, weekday, weekdayNames, type ISODate } from '@/domain/dates';
 import { isRetestWeek, nextBlockStart, retestCodes } from '@/domain/blocks';
@@ -24,8 +23,17 @@ import { STATUS_TEXT } from '@/domain/recovery';
 import { decimal, tr } from '@/i18n';
 import { useAthlete } from '@/state/athlete';
 import { acceptBlockSuggestion, declineBlockSuggestion, loadBlockAdvice, type BlockAdvice } from '@/state/blocks';
-import { loadTrainingLoads } from '@/state/load';
-import { beginWorkout, loadReadiness, loadTraining, sessionFor, todayISO, type DayReadiness, type TrainingData } from '@/state/training';
+import {
+  athleteProfileKey,
+  bumpDbVersion,
+  cachedPain,
+  cachedReadiness,
+  cachedTraining,
+  cachedTrainingLoads,
+} from '@/state/dbCache';
+import { useSyncEpoch } from '@/state/sync';
+import { beginWorkout, sessionFor, todayISO, type DayReadiness, type TrainingData } from '@/state/training';
+import { useAsyncLoad } from '@/state/useAsyncLoad';
 import { colors, fonts, radius, text } from '@/theme';
 
 type LoadLine = { text: string; high: boolean };
@@ -34,41 +42,39 @@ type Loaded = { data: TrainingData | null; readiness: DayReadiness & { streak: n
 export default function Train() {
   const db = useSQLiteContext();
   const { current } = useAthlete();
+  const syncEpoch = useSyncEpoch();
   const topEdges = useTabTopEdges();
   const today = todayISO();
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [selected, setSelected] = useState<ISODate>(today);
   const [starting, setStarting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    if (!current) return;
-    try {
-      const [data, readiness, pain, loads] = await Promise.all([
-        loadTraining(db, current.id),
-        loadReadiness(db, current.id, todayISO()),
-        listPain(db, current.id),
-        loadTrainingLoads(db, current.id),
-      ]);
-      const advice = data ? await loadBlockAdvice(db, current, data, todayISO()) : { diagnosis: null, suggestion: null };
-      const notes = loads.map((l) => loadNote(l.name, l.entries, todayISO())).filter((n): n is LoadLine => n != null);
-      setLoaded({ data, readiness, advice, pain, loads: notes });
-      setError(null);
-    } catch (e) {
-      setError(String(e));
-    }
-  }, [db, current]);
+  const load = useCallback(async (): Promise<Loaded> => {
+    const athlete = current!;
+    const day = todayISO();
+    const [data, readiness, pain, loads] = await Promise.all([
+      cachedTraining(db, athlete.id, syncEpoch),
+      cachedReadiness(db, athlete.id, day, syncEpoch),
+      cachedPain(db, athlete.id, syncEpoch),
+      cachedTrainingLoads(db, athlete.id, syncEpoch),
+    ]);
+    const advice = data ? await loadBlockAdvice(db, athlete, data, day, syncEpoch) : { diagnosis: null, suggestion: null };
+    const notes = loads.map((l) => loadNote(l.name, l.entries, day)).filter((n): n is LoadLine => n != null);
+    return { data, readiness, advice, pain, loads: notes };
+  }, [db, current, syncEpoch]);
 
-  useFocusEffect(
-    useCallback(() => {
-      load();
-    }, [load]),
-  );
+  const { data: loaded, error, reload } = useAsyncLoad<Loaded>({
+    enabled: current != null,
+    scopeKey: current ? `${current.id}:${today}` : null,
+    cacheKey: current ? `train:${athleteProfileKey(current)}:${today}` : null,
+    db,
+    syncEpoch,
+    load,
+  });
 
   if (error) {
     return (
       <SafeAreaView style={[styles.screen, styles.center]}>
-        <LoadFailed title={tr('训练没加载出来')} error={error} onRetry={load} />
+        <LoadFailed title={tr('训练没加载出来')} error={error} onRetry={reload} />
       </SafeAreaView>
     );
   }
@@ -108,7 +114,8 @@ export default function Train() {
                       setStarting(true);
                       try {
                         await insertDeload(db, data.plan, today);
-                        await load();
+                        bumpDbVersion(db);
+                        reload();
                       } catch (e) {
                         Alert.alert(tr('没能开始减量周'), String(e));
                       } finally {
@@ -124,7 +131,8 @@ export default function Train() {
                 try {
                   if (accept) await acceptBlockSuggestion(db, data, advice.suggestion, advice.diagnosis, today);
                   else await declineBlockSuggestion(db, data, advice.suggestion, today);
-                  await load();
+                  bumpDbVersion(db);
+                  reload();
                 } catch (e) {
                   Alert.alert(tr('保存失败'), String(e));
                 } finally {
@@ -135,6 +143,7 @@ export default function Train() {
                 setStarting(true);
                 try {
                   await beginWorkout(db, data, date, makeUp);
+                  bumpDbVersion(db);
                   router.push({ pathname: '/workout/[date]', params: { date } });
                 } catch (e) {
                   Alert.alert(tr('无法开始训练'), String(e));

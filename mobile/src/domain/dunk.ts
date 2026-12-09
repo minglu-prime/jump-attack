@@ -160,7 +160,7 @@ export function bestEachDay(rows: { started_at: string; best: number }[]): numbe
     const day = toISODate(new Date(r.started_at));
     byDay.set(day, Math.max(byDay.get(day) ?? -Infinity, r.best));
   }
-  return [...byDay].sort((a, b) => a[0].localeCompare(b[0])).map(([, best]) => best);
+  return [...byDay].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([, best]) => best);
 }
 
 export function dunkLine(rimCm?: number | null, clearanceCm?: number | null): number {

@@ -370,7 +370,10 @@ export function vbtReplayHtml(c: VbtReplayConfig): string {
 
   video.addEventListener('error', function () { post({ type: 'error', message: '视频打不开：' + (video.error && video.error.message || '格式不支持') }); });
   video.addEventListener('loadedmetadata', function () {
-    VW = video.videoWidth || 720; VH = video.videoHeight || 1280; duration = video.duration || 0;
+    if (!(video.videoWidth > 0 && video.videoHeight > 0 && Number.isFinite(video.duration) && video.duration > 0)) {
+      return post({ type: 'error', message: '视频打不开：' + '格式不支持' });
+    }
+    VW = video.videoWidth; VH = video.videoHeight; duration = video.duration;
     // Keep original video aspect ratio, capped at 1080 px on the longer edge (even dimensions for H.264 encoders).
     var maxSide = 1080, k = Math.min(1, maxSide / Math.max(VW, VH));
     W = Math.max(2, Math.round(VW * k / 2) * 2);

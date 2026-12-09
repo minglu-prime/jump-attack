@@ -1,5 +1,5 @@
 import { mean, sd } from './assess';
-import { addDays, type ISODate } from './dates';
+import { addDays, dateToDayNum, type ISODate } from './dates';
 
 import { decimal, localized, tr } from '@/i18n';
 
@@ -136,6 +136,128 @@ export function readRecovery(days: RecoveryDay[], date: ISODate): RecoveryRead {
   const known = (today?.hrv != null && hrv != null) || (today?.rhr != null && rhr != null) || today?.sleep != null;
   const status: RecoveryStatus = !known ? 'unknown' : hard > 0 || soft >= 2 ? 'poor' : soft === 1 ? 'fair' : 'good';
   return { status, reasons, warnings, hrv, rhr };
+}
+
+export type RecoveryIndex = {
+  /** Mathematically identical to `readRecovery(days, date).status` without per-day full-history scans. */
+  statusOnDay: (dayNum: number) => RecoveryStatus;
+};
+
+function lowerBoundInt(xs: Int32Array, target: number): number {
+  let lo = 0;
+  let hi = xs.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (xs[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+const LOG_103 = Math.log(1.03);
+
+/** Pre-indexes recovery days with precomputed `ln(hrv)` for O(log R) batch status queries (`target.ts poorDays`). */
+export function createRecoveryIndex(days: RecoveryDay[]): RecoveryIndex {
+  const firstByDay = new Map<number, RecoveryDay>();
+  const hasHrvOnDay = new Set<number>();
+  const hrvList: { day: number; log: number }[] = [];
+  const rhrList: { day: number; val: number }[] = [];
+  for (let i = 0; i < days.length; i++) {
+    const d = days[i];
+    const day = dateToDayNum(d.date);
+    if (!Number.isFinite(day)) continue;
+    if (!firstByDay.has(day)) firstByDay.set(day, d);
+    if (d.hrv != null) {
+      hasHrvOnDay.add(day);
+      if (d.hrv > 0) hrvList.push({ day, log: Math.log(d.hrv) });
+    }
+    if (d.rhr != null) rhrList.push({ day, val: d.rhr });
+  }
+  hrvList.sort((a, b) => a.day - b.day);
+  rhrList.sort((a, b) => a.day - b.day);
+  const hrvDays = new Int32Array(hrvList.length);
+  const hrvLogs = new Float64Array(hrvList.length);
+  for (let i = 0; i < hrvList.length; i++) {
+    hrvDays[i] = hrvList[i].day;
+    hrvLogs[i] = hrvList[i].log;
+  }
+  const rhrDays = new Int32Array(rhrList.length);
+  const rhrVals = new Float64Array(rhrList.length);
+  for (let i = 0; i < rhrList.length; i++) {
+    rhrDays[i] = rhrList[i].day;
+    rhrVals[i] = rhrList[i].val;
+  }
+
+  const hrvBaseAt = (day: number): { low: number; logMean: number; logSd: number } | null => {
+    const lo = lowerBoundInt(hrvDays, day - HRV_BASELINE_DAYS);
+    const hi = lowerBoundInt(hrvDays, day);
+    const n = hi - lo;
+    if (n < MIN_BASELINE_DAYS) return null;
+    let sum = 0;
+    for (let i = lo; i < hi; i++) sum += hrvLogs[i];
+    const m = sum / n;
+    let sq = 0;
+    for (let i = lo; i < hi; i++) {
+      const diff = hrvLogs[i] - m;
+      sq += diff * diff;
+    }
+    const s = Math.max(Math.sqrt(sq / (n - 1)), LOG_103);
+    return { low: Math.exp(m - s), logMean: m, logSd: s };
+  };
+
+  const rhrMeanAt = (day: number): number | null => {
+    const lo = lowerBoundInt(rhrDays, day - BASELINE_DAYS);
+    const hi = lowerBoundInt(rhrDays, day);
+    const n = hi - lo;
+    if (n < MIN_BASELINE_DAYS) return null;
+    let sum = 0;
+    for (let i = lo; i < hi; i++) sum += rhrVals[i];
+    return sum / n;
+  };
+
+  const hrvTrendAt = (day: number): number | null => {
+    const lo = lowerBoundInt(hrvDays, day + 1 - HRV_ROLLING_DAYS);
+    const hi = lowerBoundInt(hrvDays, day + 1);
+    const n = hi - lo;
+    if (n === 0) return null;
+    let sum = 0;
+    for (let i = lo; i < hi; i++) sum += hrvLogs[i];
+    return sum / n;
+  };
+
+  const hrvLowBeforeAt = (day: number): boolean => {
+    for (let i = 1; i <= HRV_REPEAT_DAYS; i++) {
+      const d = day - i;
+      if (hasHrvOnDay.has(d)) {
+        const prevHrv = firstByDay.get(d)?.hrv;
+        if (prevHrv == null) return false;
+        const b = hrvBaseAt(d);
+        return b != null && prevHrv < b.low;
+      }
+    }
+    return false;
+  };
+
+  return {
+    statusOnDay(dayNum: number): RecoveryStatus {
+      const today = firstByDay.get(dayNum);
+      if (!today) return 'unknown';
+      const hrv = today.hrv != null ? hrvBaseAt(dayNum) : null;
+      const rhrMean = today.rhr != null ? rhrMeanAt(dayNum) : null;
+      let hard = 0;
+      let soft = 0;
+      if (today.hrv != null && hrv && today.hrv < hrv.low) {
+        const trend = hrvTrendAt(dayNum);
+        const trendLow = trend != null && trend < hrv.logMean - HRV_SWC_SD * hrv.logSd;
+        if (trendLow || hrvLowBeforeAt(dayNum)) hard++;
+        else soft++;
+      }
+      if (today.rhr != null && rhrMean != null && today.rhr - rhrMean >= RHR_RISE) soft++;
+      if (today.sleep != null && today.sleep < SHORT_SLEEP_H) soft++;
+      const known = (today.hrv != null && hrv != null) || (today.rhr != null && rhrMean != null) || today.sleep != null;
+      return !known ? 'unknown' : hard > 0 || soft >= 2 ? 'poor' : soft === 1 ? 'fair' : 'good';
+    },
+  };
 }
 
 export const STATUS_TEXT: Record<RecoveryStatus, { label: string; advice: string }> = localized({

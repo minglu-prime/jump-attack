@@ -1,4 +1,4 @@
-import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { Animated, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -13,7 +13,9 @@ import { nextTurn } from '@/domain/team';
 import { nextStep } from '@/domain/testDay';
 import { decimal, tr } from '@/i18n';
 import { useAthlete } from '@/state/athlete';
+import { useSyncEpoch } from '@/state/sync';
 import { loadTestDay, type TestDayRow } from '@/state/testDay';
+import { useAsyncLoad } from '@/state/useAsyncLoad';
 import { colors, fonts, radius, text } from '@/theme';
 
 const NOBODY: Athlete[] = [];
@@ -25,38 +27,35 @@ const NOBODY: Athlete[] = [];
 export default function TestDay() {
   const db = useSQLiteContext();
   const { current, athletes = NOBODY, select } = useAthlete();
+  const syncEpoch = useSyncEpoch();
   // From the team board: everyone takes turns.
   const { crew: everyone } = useLocalSearchParams<{ crew?: string }>();
   // Who takes turns: everyone, some, or null for the current athlete alone.
   const [picked, setPicked] = useState<number[] | 'all' | null>(everyone === 'all' ? 'all' : null);
-  // Each athlete's tests today, with whose they are, so a change of crew never shows one athlete's under another.
-  const [loaded, setLoaded] = useState<{ ids: number[]; lanes: TestDayRow[][] }>({ ids: [], lanes: [] });
   const crew = useMemo(() => {
     if (picked === 'all' && athletes.length > 1) return athletes;
     if (Array.isArray(picked)) return athletes.filter((a) => picked.includes(a.id));
     return current ? [current] : [];
   }, [picked, athletes, current]);
-  const ready = loaded.ids.join() === crew.map((a) => a.id).join();
-  const lanes = ready ? loaded.lanes : [];
-  const [error, setError] = useState<string | null>(null);
+  const idsKey = crew.map((a) => a.id).join(',');
+  const today = toISODate(new Date());
 
-  const load = useCallback(() => {
-    const today = toISODate(new Date());
+  const load = useCallback(async () => {
+    const day = toISODate(new Date());
     const ids = crew.map((a) => a.id);
-    let alive = true;
-    Promise.all(ids.map((id) => loadTestDay(db, id, today))).then(
-      (lanes) => {
-        if (!alive) return;
-        setLoaded({ ids, lanes });
-        setError(null);
-      },
-      (e) => alive && setError(String(e)),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [db, crew]);
-  useFocusEffect(load);
+    return Promise.all(ids.map((id) => loadTestDay(db, id, day, syncEpoch)));
+  }, [db, crew, syncEpoch]);
+
+  const { data: loadedLanes, error, reload } = useAsyncLoad<TestDayRow[][]>({
+    enabled: crew.length > 0,
+    scopeKey: crew.length > 0 ? `${idsKey}:${today}` : null,
+    cacheKey: crew.length > 0 ? `testDayCrew:${idsKey}:${today}` : null,
+    db,
+    syncEpoch,
+    load,
+  });
+  const ready = crew.length === 0 || loadedLanes != null;
+  const lanes = loadedLanes ?? [];
 
   function toggle(id: number) {
     const now = crew.map((a) => a.id);
@@ -90,7 +89,7 @@ export default function TestDay() {
     </View>
   );
 
-  if (error) return <LoadFailed title={tr('测试日没加载出来')} error={error} onRetry={load} />;
+  if (error) return <LoadFailed title={tr('测试日没加载出来')} error={error} onRetry={reload} />;
   // The first read, or the crew just changed: their tests are on the way.
   if (!ready && crew.length > 0) return <Loading />;
 

@@ -68,3 +68,13 @@ it('ships the promo film and its poster in both languages', () => {
     expect(fs.existsSync(path.join(siteDir, url as string))).toBe(true);
   }
 });
+
+it('preloads 800ExtraBold font, defers scripts, and avoids drop-shadow on phone screenshots', () => {
+  expect(html).toContain('href="fonts/BigShouldersDisplay-800ExtraBold.woff2"');
+  expect(html).toMatch(/<script\s+src="i18n\.js"\s+defer>/);
+  expect(html).toMatch(/<script\s+src="main\.js"\s+defer>/);
+  expect(html).not.toMatch(/catch\s*\([^)]*\)\s*\{\s*\}/);
+  expect(html).toContain('setTimeout(function(){delete document.documentElement.dataset.i18nPending;},1500)');
+  const css = fs.readFileSync(path.join(siteDir, 'style.css'), 'utf8');
+  expect(css).not.toContain('filter: drop-shadow');
+});

@@ -1,7 +1,7 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { OUTCOME_COLOR } from '@/components/OutcomeButtons';
@@ -15,6 +15,9 @@ import { flagText, formatMeasured, METRIC_ORDER, METRIC_TEXT, shownFlags } from 
 import { tr } from '@/i18n';
 import { pruneTakes, takeUri } from '@/media/takes';
 import { useAthlete } from '@/state/athlete';
+import { bumpDbVersion } from '@/state/dbCache';
+import { useSyncEpoch } from '@/state/sync';
+import { useAsyncLoad } from '@/state/useAsyncLoad';
 import { colors, fonts, radius } from '@/theme';
 
 /** Played back this many times slower: a jump at 240 fps is a blur in real time. */
@@ -29,34 +32,36 @@ function when(at: string): string {
   return `${shortDate(toISODate(d))} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+type AttemptDetail = { attempt: DunkAttempt | null; take: TechniqueTake | null };
+
 /** One dunk attempt played back: its video, how it went, and the take-off analysis with the jump height it measured. */
 export default function AttemptView() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const db = useSQLiteContext();
   const { current } = useAthlete();
-  // undefined while it is read; null when there is no such attempt (deleted meanwhile).
-  const [attempt, setAttempt] = useState<DunkAttempt | null | undefined>(undefined);
-  const [error, setError] = useState<string | null>(null);
-  const [take, setTake] = useState<TechniqueTake | null>(null);
+  const syncEpoch = useSyncEpoch();
   const [slow, setSlow] = useState(false);
 
   const athleteId = current?.id;
-  const load = useCallback(() => {
-    if (athleteId == null) return;
-    let live = true;
-    (async () => {
-      const a = (await listDunkAttempts(db, athleteId)).find((x) => String(x.id) === id) ?? null;
-      const t = a?.trialId != null ? ((await listTechniqueTakes(db, athleteId)).find((x) => x.id === a.trialId) ?? null) : null;
-      if (!live) return;
-      setAttempt(a);
-      setTake(t);
-      setError(null);
-    })().catch((e) => live && setError(String(e)));
-    return () => {
-      live = false;
-    };
+  const load = useCallback(async (): Promise<AttemptDetail> => {
+    const aid = athleteId!;
+    const a = (await listDunkAttempts(db, aid)).find((x) => String(x.id) === id) ?? null;
+    const t = a?.trialId != null ? ((await listTechniqueTakes(db, aid)).find((x) => x.id === a.trialId) ?? null) : null;
+    return { attempt: a, take: t };
   }, [db, athleteId, id]);
-  useEffect(load, [load]);
+
+  const { data, error, reload } = useAsyncLoad<AttemptDetail>({
+    enabled: athleteId != null,
+    scopeKey: athleteId != null ? `${athleteId}:${id}` : null,
+    cacheKey: athleteId != null ? `attempt:${athleteId}:${id}` : null,
+    db,
+    syncEpoch,
+    load,
+    focus: false,
+  });
+
+  const attempt = data === null ? undefined : data.attempt;
+  const take = data?.take ?? null;
 
   // The app's copy where it is now; null when it isn't on this phone (restored from a backup on another one).
   const video = attempt?.videoUri ? takeUri(attempt.videoUri) : null;
@@ -77,9 +82,15 @@ export default function AttemptView() {
         text: tr('删除'),
         style: 'destructive',
         onPress: async () => {
-          await deleteDunkAttempt(db, attempt.id);
-          pruneTakes(await techniqueVideoUris(db));
-          router.back();
+          try {
+            await deleteDunkAttempt(db, attempt.id);
+            bumpDbVersion(db);
+            pruneTakes(await techniqueVideoUris(db));
+            router.back();
+          } catch (e) {
+            console.error('Could not delete dunk attempt:', e);
+            Alert.alert(tr('没删掉'), String(e));
+          }
         },
       },
     ]);
@@ -88,7 +99,7 @@ export default function AttemptView() {
   if (error) {
     return (
       <View style={styles.screen}>
-        <LoadFailed title={tr('这次扣篮没加载出来')} error={error} onRetry={load} />
+        <LoadFailed title={tr('这次扣篮没加载出来')} error={error} onRetry={reload} />
       </View>
     );
   }

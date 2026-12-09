@@ -233,4 +233,17 @@ describe('flightCurve', () => {
     expect(curve[232 - 90]).toBe(0);
     expect(Math.max(...curve)).toBeCloseTo(37.09, 2);
   });
+
+  it('traces multiple flights in order and handles unsorted events identically', () => {
+    const evs: JumpEvents[] = [
+      { takeoff: 10, landing: 30 },
+      { takeoff: 50, landing: 80 },
+    ];
+    const sorted = flightCurve(evs, 100, 0, 90);
+    const unsorted = flightCurve([evs[1], evs[0]], 100, 0, 90);
+    expect(sorted).toEqual(unsorted);
+    expect(sorted[20]).toBeGreaterThan(0);
+    expect(sorted[40]).toBe(0);
+    expect(sorted[65]).toBeGreaterThan(0);
+  });
 });

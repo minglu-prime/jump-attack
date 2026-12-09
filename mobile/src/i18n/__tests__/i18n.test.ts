@@ -114,6 +114,22 @@ describe('localized', () => {
     setLang('en');
     expect(item.name).toBe('Sam');
   });
+
+  it('returns the original array reference in zh and caches translated arrays per language', () => {
+    const rawSteps = ['我的', '我的'];
+    const item = localized({ steps: rawSteps }, 'steps');
+    expect(item.steps).toBe(rawSteps);
+    setLang('en');
+    const enFirst = item.steps;
+    expect(enFirst).toEqual(['Me', 'Me']);
+    expect(item.steps).toBe(enFirst);
+    setLang('de');
+    const deFirst = item.steps;
+    expect(deFirst).toEqual(['Ich', 'Ich']);
+    expect(item.steps).toBe(deFirst);
+    setLang('zh');
+    expect(item.steps).toBe(rawSteps);
+  });
 });
 
 describe('localizeHtml', () => {

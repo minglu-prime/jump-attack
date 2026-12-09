@@ -1567,10 +1567,14 @@ export function barTrackerHtml(o: TrackerOptions): string {
   };
   // For tests: place the circle directly, in video pixels.
   window.setCircle = function (x, y, r, snapIt) { circle = { x: x, y: y, rx: r, ry: r, tilt: 0 }; if (snapIt) snap(); draw(); return { x: circle.x, y: circle.y, r: verticalDiameter(circle) / 2, rx: circle.rx, ry: circle.ry, tilt: circle.tilt }; };
+  window.setManualMode = function () { CFG.autoDetect = false; CFG.autoTrack = false; setBusyUi(false, ''); if (W && H) seekTo(startTime).then(draw); };
 
   video.addEventListener('error', function () { post({ type: 'error', message: '视频打不开：' + (video.error && video.error.message || '格式不支持') }); });
   video.addEventListener('loadedmetadata', function () {
     W = video.videoWidth; H = video.videoHeight; duration = video.duration;
+    if (!(W > 0 && H > 0 && Number.isFinite(duration) && duration > 0)) {
+      return post({ type: 'error', message: '视频打不开：' + '格式不支持' });
+    }
     circle = { x: W / 2, y: H / 2, rx: Math.min(W, H) * 0.15, ry: Math.min(W, H) * 0.15, tilt: 0 };
     seekTo(Math.min(0.05, duration / 2)).then(function () {
       try { grab(circle.x, circle.y, 2); } catch (e) {
@@ -1581,8 +1585,9 @@ export function barTrackerHtml(o: TrackerOptions): string {
       msg.textContent = '';
       layout();
       post({ type: 'ready', duration: duration, width: W, height: H });
-      if (CFG.autoTrack) window.autoDetectAndTrack(CFG.fps);
-      else if (CFG.autoDetect) window.autoDetect();
+      var manualHash = typeof location !== 'undefined' && location.hash === '#manual';
+      if (!manualHash && CFG.autoTrack) window.autoDetectAndTrack(CFG.fps);
+      else if (!manualHash && CFG.autoDetect) window.autoDetect();
     });
   });
   var viaBlob = false;

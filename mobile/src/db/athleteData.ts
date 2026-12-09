@@ -1,7 +1,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-import { columnTypes, exportBackup } from '@/db/backup';
-import { ATHLETE_FORMAT, BACKUP_FORMAT, fitsColumn, isPristine, retargetId, type AthleteFile, type BackupRow } from '@/domain/backup';
+import { columnTypes, exportBackup, insertRowsBatched } from '@/db/backup';
+import { ATHLETE_FORMAT, BACKUP_FORMAT, fitsColumn, isPristine, retargetId, type AthleteFile, type BackupRow, type BackupValue } from '@/domain/backup';
 import { tr } from '@/i18n';
 
 import { bumpDirtyRevUnlocked, withWriteLock } from './lock';
@@ -166,6 +166,7 @@ export async function importAthlete(db: SQLiteDatabase, file: AthleteFile, opts:
 
         for (const t of tables) {
           const types = await columnTypes(db, t.name);
+          const prepared: { cols: string[]; values: BackupValue[] }[] = [];
           for (const row of file.tables[t.name]) {
             const out: BackupRow = {};
             for (const [c, v] of Object.entries(row)) {
@@ -179,8 +180,9 @@ export async function importAthlete(db: SQLiteDatabase, file: AthleteFile, opts:
               out[c] = moved ?? v;
             }
             const cols = Object.keys(out);
-            await db.runAsync(`INSERT INTO "${t.name}" (${cols.map((c) => `"${c}"`).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, cols.map((c) => out[c]));
+            prepared.push({ cols, values: cols.map((c) => out[c]) });
           }
+          await insertRowsBatched(db, t.name, prepared);
         }
         athleteId = athletes.get(file.tables.athlete[0].id as number) ?? 0;
         if (file.tables.athlete[0]?.is_demo !== 1) await bumpDirtyRevUnlocked(db);
