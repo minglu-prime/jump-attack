@@ -1,6 +1,5 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-import { loadDiagnosis } from '@/db/dunk';
 import { listMetricResults, listSessionResults, type Athlete } from '@/db/repo';
 import { getWorkout, setBlocks } from '@/db/training';
 import { acceptSuggestion, advanceSuggestion, declineSuggestion, switchSuggestion, type BlockSuggestion, type TouchResult } from '@/domain/blocks';
@@ -8,6 +7,7 @@ import { addDays, toISODate, type ISODate } from '@/domain/dates';
 import type { DunkDiagnosis } from '@/domain/dunk';
 import { APPROACH_TOUCH } from '@/domain/metrics';
 
+import { cachedDiagnosis } from './dbCache';
 import type { TrainingData } from './training';
 
 /**
@@ -26,9 +26,15 @@ export async function touchHistory(db: SQLiteDatabase, athlete: Athlete): Promis
 export type BlockAdvice = { diagnosis: DunkDiagnosis | null; suggestion: BlockSuggestion | null };
 
 /** For a block plan: the current diagnosis and the one suggestion to show, switching blocks before skipping ahead. */
-export async function loadBlockAdvice(db: SQLiteDatabase, athlete: Athlete, data: TrainingData, today: ISODate): Promise<BlockAdvice> {
+export async function loadBlockAdvice(
+  db: SQLiteDatabase,
+  athlete: Athlete,
+  data: TrainingData,
+  today: ISODate,
+  syncEpoch = 0,
+): Promise<BlockAdvice> {
   if (!data.template.blocks || !data.plan.blocks?.length) return { diagnosis: null, suggestion: null };
-  const [diagnosis, touches] = await Promise.all([loadDiagnosis(db, athlete), touchHistory(db, athlete)]);
+  const [diagnosis, touches] = await Promise.all([cachedDiagnosis(db, athlete, syncEpoch), touchHistory(db, athlete)]);
   const suggestion = switchSuggestion(data.template, data.plan, today, diagnosis) ?? advanceSuggestion(data.template, data.plan, today, touches);
   return { diagnosis, suggestion };
 }

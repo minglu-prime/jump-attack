@@ -1,7 +1,7 @@
 import * as ImagePicker from 'expo-image-picker';
-import { router, useFocusEffect } from 'expo-router';
+import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -22,7 +22,10 @@ import { poseLibReady } from '@/media/poseLib';
 import { isWeb } from '@/media/runtime';
 import { pruneTakes } from '@/media/takes';
 import { useAthlete } from '@/state/athlete';
+import { bumpDbVersion, cachedDunkAttempts } from '@/state/dbCache';
+import { useSyncEpoch } from '@/state/sync';
 import { todayISO } from '@/state/training';
+import { useAsyncLoad } from '@/state/useAsyncLoad';
 import { colors, fonts, radius, text } from '@/theme';
 
 const BALLS: Ball[] = ['basketball', 'volleyball'];
@@ -33,6 +36,11 @@ const FILMED_SHOWN = 20;
 const timeOf = (at: string) => new Date(at).toTimeString().slice(0, 5);
 const filmed = (a: DunkAttempt) => a.videoUri != null || a.trialId != null;
 
+type AttemptsData = {
+  attempts: DunkAttempt[];
+  heights: Record<number, Measured>;
+};
+
 /**
  * Each attempt at the rim: the real result that touch height only predicts. Filmed (in the app or a slow-motion clip),
  * the take-off analysis measures how high the jump went and the attempt keeps its video; one tap logs it without.
@@ -40,37 +48,49 @@ const filmed = (a: DunkAttempt) => a.videoUri != null || a.trialId != null;
 export default function Attempts() {
   const db = useSQLiteContext();
   const { current } = useAthlete();
+  const syncEpoch = useSyncEpoch();
   const goalRim = current?.rim_height_cm ?? RIM_CM;
-  const [attempts, setAttempts] = useState<DunkAttempt[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [rimText, setRimText] = useState<string | null>(null);
   const [ball, setBall] = useState<Ball | null>(null);
   // The attempt just logged, which one tap takes back: a thumb that hit the wrong button needs no confirm.
   const [logged, setJustLogged] = useState<{ id: number; outcome: Outcome; athleteId: number } | null>(null);
   // Only for the athlete it was logged for: after switching athlete there is nothing of theirs to take back.
   const justLogged = logged && logged.athleteId === current?.id ? logged : null;
-  /** The jump height of each analysed attempt, by its analysis's trial id. */
-  const [heights, setHeights] = useState<Record<number, Measured>>({});
-  const [poseReady, setPoseReady] = useState(false);
 
-  const load = useCallback(async () => {
-    if (!current) return;
-    setAttempts(await listDunkAttempts(db, current.id));
-    setLoaded(true);
-    setError(null);
-    const takes = await listTechniqueTakes(db, current.id);
-    setHeights(Object.fromEntries(takes.filter((t) => t.metrics.vz).map((t) => [t.id, jumpHeightCm(t.metrics.vz!)])));
+  // Prune orphaned take files once on screen mount, never on every quick-log tap.
+  useEffect(() => {
     if (isWeb) return;
-    setPoseReady(poseLibReady());
-    // Videos of attempts deleted, or of filming never saved.
-    pruneTakes(await techniqueVideoUris(db));
-  }, [db, current]);
+    techniqueVideoUris(db)
+      .then((uris) => pruneTakes(uris))
+      .catch((e) => console.warn('Could not prune orphaned take videos:', e));
+  }, [db]);
 
-  const open = useCallback(() => {
-    load().catch((e) => setError(String(e)));
-  }, [load]);
-  useFocusEffect(open);
+  const load = useCallback(async (): Promise<AttemptsData> => {
+    const athleteId = current!.id;
+    const [nextAttempts, takes] = await Promise.all([
+      cachedDunkAttempts(db, athleteId, syncEpoch),
+      listTechniqueTakes(db, athleteId),
+    ]);
+    return {
+      attempts: nextAttempts,
+      heights: Object.fromEntries(takes.filter((t) => t.metrics.vz).map((t) => [t.id, jumpHeightCm(t.metrics.vz!)])),
+    };
+  }, [db, current, syncEpoch]);
+
+  const { data, error, reload, setData } = useAsyncLoad<AttemptsData>({
+    enabled: current != null,
+    scopeKey: current?.id ?? null,
+    cacheKey: current ? `attemptsScreen:${current.id}` : null,
+    db,
+    syncEpoch,
+    load,
+  });
+
+  const loaded = data != null;
+  const attempts = data?.attempts ?? [];
+  const heights = data?.heights ?? {};
+  // Filesystem state (not SQLite): read live so returning from model download updates immediately.
+  const poseReady = isWeb ? false : poseLibReady();
 
   // Until changed, carry on at the hoop and ball of the latest attempt; the athlete's own rim the first time.
   const last = attempts.at(-1);
@@ -87,21 +107,25 @@ export default function Attempts() {
     if (!current || rimCm == null || problem) return;
     try {
       const id = await addDunkAttempt(db, current.id, { rimCm, ball: ballNow, outcome });
+      bumpDbVersion(db);
       nextLayout();
       setJustLogged({ id, outcome, athleteId: current.id });
-      await load();
+      const nextAttempts = await listDunkAttempts(db, current.id);
+      setData((prev) => (prev ? { ...prev, attempts: nextAttempts } : prev));
     } catch (e) {
       Alert.alert(tr('没记上'), String(e));
     }
   }
 
   async function undo() {
-    if (!justLogged) return;
+    if (!justLogged || !current) return;
     try {
       await deleteDunkAttempt(db, justLogged.id);
+      bumpDbVersion(db);
       nextLayout();
       setJustLogged(null);
-      await load();
+      const nextAttempts = await listDunkAttempts(db, current.id);
+      setData((prev) => (prev ? { ...prev, attempts: nextAttempts } : prev));
     } catch (e) {
       Alert.alert(tr('没撤销成功'), String(e));
     }
@@ -115,10 +139,18 @@ export default function Attempts() {
         text: tr('删除'),
         style: 'destructive',
         onPress: async () => {
+          if (!current) return;
           try {
             await deleteDunkAttempt(db, a.id);
+            bumpDbVersion(db);
             nextLayout();
-            await load();
+            const nextAttempts = await listDunkAttempts(db, current.id);
+            setData((prev) => (prev ? { ...prev, attempts: nextAttempts } : prev));
+            if (filmed(a) && !isWeb) {
+              techniqueVideoUris(db)
+                .then((uris) => pruneTakes(uris))
+                .catch((e) => console.warn('Could not prune deleted take video:', e));
+            }
           } catch (e) {
             Alert.alert(tr('没删掉'), String(e));
           }
@@ -134,13 +166,18 @@ export default function Attempts() {
   }
 
   async function importClip() {
-    const res = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['videos'],
-      // Keep the original high-frame-rate file instead of a re-encoded copy.
-      preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Current,
-    });
-    if (res.canceled || !res.assets[0]) return;
-    router.push({ pathname: '/technique/analyse', params: { uri: res.assets[0].uri, fps: '0', source: 'import', ...setupParams() } });
+    try {
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['videos'],
+        // Keep the original high-frame-rate file instead of a re-encoded copy.
+        preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Current,
+      });
+      if (res.canceled || !res.assets[0]) return;
+      router.push({ pathname: '/technique/analyse', params: { uri: res.assets[0].uri, fps: '0', source: 'import', ...setupParams() } });
+    } catch (e) {
+      console.error('Could not pick video:', e);
+      Alert.alert(tr('出错了'), String(e));
+    }
   }
 
   const earlier = attempts
@@ -187,7 +224,7 @@ export default function Attempts() {
   if (error) {
     return (
       <SafeAreaView style={styles.screen} edges={['bottom']}>
-        <LoadFailed title={tr('扣篮记录没加载出来')} error={error} onRetry={open} />
+        <LoadFailed title={tr('扣篮记录没加载出来')} error={error} onRetry={reload} />
       </SafeAreaView>
     );
   }

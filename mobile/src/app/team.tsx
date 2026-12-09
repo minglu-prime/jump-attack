@@ -1,7 +1,7 @@
-import { router, useFocusEffect } from 'expo-router';
+import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useMemo } from 'react';
+import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Icon } from '@/components/Icon';
 import { Button, LoadFailed, Loading } from '@/components/ui';
@@ -9,47 +9,51 @@ import { athleteName } from '@/domain/athletes';
 import type { TeamRow } from '@/domain/team';
 import { decimal, tr } from '@/i18n';
 import { useAthlete } from '@/state/athlete';
+import { athleteProfileKey } from '@/state/dbCache';
+import { useSyncEpoch } from '@/state/sync';
 import { loadTeam } from '@/state/team';
+import { useAsyncLoad } from '@/state/useAsyncLoad';
 import { colors, fonts, radius, text } from '@/theme';
 
 /** The coach's view: everyone on this phone, how far each is from their dunk line, what holds them back, recent touches. */
 export default function Team() {
   const db = useSQLiteContext();
   const { athletes, select } = useAthlete();
-  const [rows, setRows] = useState<TeamRow[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const syncEpoch = useSyncEpoch();
+  const athletesKey = useMemo(() => athletes.map(athleteProfileKey).join(';'), [athletes]);
 
-  const load = useCallback(() => {
-    let alive = true;
-    loadTeam(db, athletes).then(
-      (r) => {
-        if (!alive) return;
-        setRows(r);
-        setError(null);
-      },
-      (e) => alive && setError(String(e)),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [db, athletes]);
-  useFocusEffect(load);
+  const load = useCallback(() => loadTeam(db, athletes, syncEpoch), [db, athletes, syncEpoch]);
+  const { data: rows, error, reload } = useAsyncLoad<TeamRow[]>({
+    scopeKey: athletesKey,
+    cacheKey: `team:${athletesKey}`,
+    db,
+    syncEpoch,
+    load,
+  });
 
-  const open = (id: number) => {
-    select(id);
-    router.push('/dunk');
-  };
+  const open = useCallback(
+    (id: number) => {
+      select(id);
+      router.push('/dunk');
+    },
+    [select],
+  );
 
-  if (error) return <LoadFailed title={tr('团队没加载出来')} error={error} onRetry={load} />;
+  const renderItem = useCallback(({ item }: { item: TeamRow }) => <Member row={item} onPress={() => open(item.id)} />, [open]);
+
+  if (error) return <LoadFailed title={tr('团队没加载出来')} error={error} onRetry={reload} />;
   if (!rows) return <Loading />;
   return (
-    <ScrollView contentContainerStyle={styles.content}>
-      <Text style={text.muted}>{tr('按离各自扣篮线的差距排，扣篮线按每个人自己的篮筐高度和过筐余量算。点一个人看他的扣篮诊断。')}</Text>
-      {rows.map((row) => (
-        <Member key={row.id} row={row} onPress={() => open(row.id)} />
-      ))}
-      <Button label={tr('测试日 · 全队轮流测')} variant="secondary" onPress={() => router.push({ pathname: '/test-day', params: { crew: 'all' } })} />
-    </ScrollView>
+    <FlatList
+      data={rows}
+      keyExtractor={(row) => String(row.id)}
+      renderItem={renderItem}
+      ListHeaderComponent={<Text style={text.muted}>{tr('按离各自扣篮线的差距排，扣篮线按每个人自己的篮筐高度和过筐余量算。点一个人看他的扣篮诊断。')}</Text>}
+      ListFooterComponent={<Button label={tr('测试日 · 全队轮流测')} variant="secondary" onPress={() => router.push({ pathname: '/test-day', params: { crew: 'all' } })} />}
+      contentContainerStyle={styles.content}
+      initialNumToRender={15}
+      windowSize={7}
+    />
   );
 }
 

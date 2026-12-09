@@ -1,7 +1,7 @@
 import * as Haptics from 'expo-haptics';
-import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -16,6 +16,9 @@ import { bandOf, EXERCISE_KINDS, fvProfile, heightPerLoad, MIN_R2, pushOff, sugg
 import { LOADED_SJ } from '@/domain/metrics';
 import { decimal, localized, tr } from '@/i18n';
 import { useAthlete } from '@/state/athlete';
+import { bumpDbVersion } from '@/state/dbCache';
+import { useSyncEpoch } from '@/state/sync';
+import { useAsyncLoad } from '@/state/useAsyncLoad';
 import { colors, fonts, text } from '@/theme';
 
 const COLOR = LOADED_SJ.color;
@@ -24,6 +27,7 @@ const SIDE_TEXT = localized({
   balanced: '力量端和速度端比较均衡',
   velocity: '速度端偏弱：力量够，但轻负荷下动作不够快',
 });
+const EMPTY_JUMPS: LoadedJump[] = [];
 
 function shortDate(iso: string) {
   const d = new Date(iso);
@@ -35,23 +39,47 @@ export default function ForceVelocity() {
   const { session } = useLocalSearchParams<{ session: string }>();
   const db = useSQLiteContext();
   const { current } = useAthlete();
-  const [all, setAll] = useState<LoadedJump[]>([]);
+  const syncEpoch = useSyncEpoch();
   const [kg, setKg] = useState('0');
   const [cm, setCm] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const reload = useCallback(async () => {
-    if (current) setAll(await listLoadedJumps(db, current.id));
-  }, [db, current]);
-
-  useFocusEffect(
-    useCallback(() => {
-      reload();
-    }, [reload]),
-  );
+  const loadJumps = useCallback(async () => listLoadedJumps(db, current!.id), [db, current]);
+  const { data: loadedJumps, reload } = useAsyncLoad<LoadedJump[]>({
+    enabled: current != null,
+    scopeKey: current?.id ?? null,
+    cacheKey: current ? `fvp:${current.id}` : null,
+    db,
+    syncEpoch,
+    load: loadJumps,
+  });
+  const all = loadedJumps ?? EMPTY_JUMPS;
 
   const mass = current?.body_mass_kg ?? null;
   const hpo = current?.leg_length_cm != null && current.squat_height_cm != null ? pushOff(current.leg_length_cm, current.squat_height_cm) : null;
+
+  const today = useMemo(() => all.filter((j) => j.session_id === session), [all, session]);
+  const perLoad = useMemo(() => heightPerLoad(today), [today]);
+  const loads = useMemo(() => (mass != null && mass > 0 ? suggestedLoads(mass) : []), [mass]);
+  const { history, shown, advice, fvPoints, pmaxPoints } = useMemo(() => {
+    if (mass == null || mass <= 0 || hpo == null) {
+      return { history: [], shown: undefined, advice: null, fvPoints: [], pmaxPoints: [] };
+    }
+    const sessions = profileSessions(all);
+    const hist = sessions
+      .map((s) => ({ ...s, profile: fvProfile(mass, hpo, s.jumps) }))
+      .filter((s): s is typeof s & { profile: FvProfile } => s.profile != null);
+    const active = hist.find((s) => s.sessionId === session) ?? hist.at(-1);
+    const adv = suggestion(hist.filter((s) => s.startedAt <= (active?.startedAt ?? '')).map((s) => s.profile.fvPct));
+    const recent = hist.slice(-12);
+    return {
+      history: hist,
+      shown: active,
+      advice: adv,
+      fvPoints: recent.map((s) => ({ label: shortDate(s.startedAt), value: s.profile.fvPct, display: String(Math.round(s.profile.fvPct)) })),
+      pmaxPoints: recent.map((s) => ({ label: shortDate(s.startedAt), value: s.profile.pmax, display: decimal(s.profile.pmax, 1) })),
+    };
+  }, [all, mass, hpo, session]);
 
   if (mass == null || mass <= 0 || hpo == null) {
     return (
@@ -65,26 +93,20 @@ export default function ForceVelocity() {
     );
   }
 
-  const today = all.filter((j) => j.session_id === session);
   const load = parseNumber(kg);
   const height = parseNumber(cm);
   const loadOk = load != null && load >= 0 && load <= 300;
   const heightOk = height != null && height >= LOADED_SJ.range![0] && height <= LOADED_SJ.range![1];
-
-  const sessions = profileSessions(all);
-  const history = sessions.map((s) => ({ ...s, profile: fvProfile(mass, hpo, s.jumps) })).filter((s): s is typeof s & { profile: FvProfile } => s.profile != null);
-  const shown = history.find((s) => s.sessionId === session) ?? history.at(-1);
-  const advice = suggestion(history.filter((s) => s.startedAt <= (shown?.startedAt ?? '')).map((s) => s.profile.fvPct));
-  const loads = suggestedLoads(mass);
 
   async function logManual() {
     if (!current || !loadOk || !heightOk) return;
     setSaving(true);
     try {
       await addLoadedJump(db, current.id, session, load!, height!);
+      bumpDbVersion(db);
       Haptics.selectionAsync();
       setCm('');
-      await reload();
+      reload();
     } catch (e) {
       Alert.alert(tr('保存失败'), String(e));
     } finally {
@@ -100,11 +122,22 @@ export default function ForceVelocity() {
   function remove(j: LoadedJump) {
     Alert.alert(tr('删除这一跳？'), '', [
       { text: tr('取消'), style: 'cancel' },
-      { text: tr('删除'), style: 'destructive', onPress: async () => (await deleteTrial(db, j.id), reload()) },
+      {
+        text: tr('删除'),
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await deleteTrial(db, j.id);
+            bumpDbVersion(db);
+            reload();
+          } catch (e) {
+            console.error('Could not delete loaded jump:', e);
+            Alert.alert(tr('保存失败'), String(e));
+          }
+        },
+      },
     ]);
   }
-
-  const perLoad = heightPerLoad(today);
 
   return (
     <SafeAreaView style={styles.screen} edges={['bottom']}>
@@ -179,9 +212,9 @@ export default function ForceVelocity() {
         {history.length > 1 && (
           <Card style={{ gap: 10 }}>
             <Text style={text.section}>{tr('历次测试 · FV%（100 = 均衡）')}</Text>
-            <TrendChart color={COLOR} points={history.slice(-12).map((s) => ({ label: shortDate(s.startedAt), value: s.profile.fvPct, display: String(Math.round(s.profile.fvPct)) }))} />
+            <TrendChart color={COLOR} points={fvPoints} />
             <Text style={text.section}>{tr('Pmax（W/kg）')}</Text>
-            <TrendChart color={colors.accent} points={history.slice(-12).map((s) => ({ label: shortDate(s.startedAt), value: s.profile.pmax, display: decimal(s.profile.pmax, 1) }))} />
+            <TrendChart color={colors.accent} points={pmaxPoints} />
             <Text style={text.caption}>{tr('按现在的体重和蹬伸距离重算。')}</Text>
           </Card>
         )}

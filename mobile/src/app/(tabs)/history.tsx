@@ -1,6 +1,6 @@
-import { router, useFocusEffect } from 'expo-router';
+import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useState } from 'react';
+import { useCallback } from 'react';
 import { ScrollView, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -10,7 +10,6 @@ import { PressScale, Rise } from '@/components/motion';
 import { TouchChart } from '@/components/TouchChart';
 import { useTabTopEdges } from '@/components/DemoBanner';
 import { Empty, LoadFailed, Loading } from '@/components/ui';
-import { loadDiagnosis } from '@/db/dunk';
 import { listMetricResults, sessionCounts, sessionTimings, type SessionResult } from '@/db/repo';
 import { touchOffsetFor } from '@/db/touch';
 import { MISSING_TEXT, type DunkDiagnosis } from '@/domain/dunk';
@@ -19,9 +18,13 @@ import { APPROACH_TOUCH, CATEGORIES, METRICS, formatValue, getMetric, metricColo
 import type { Timing } from '@/domain/timing';
 import { decimal, tr } from '@/i18n';
 import { useAthlete } from '@/state/athlete';
+import { athleteProfileKey, cachedDiagnosis } from '@/state/dbCache';
+import { useSyncEpoch } from '@/state/sync';
+import { useAsyncLoad } from '@/state/useAsyncLoad';
 import { colors, fonts, radius, text } from '@/theme';
 
 type Row = { def: MetricDef; color: string; results: SessionResult[]; timings?: Record<string, Timing> };
+type HistoryData = { rows: Row[]; diagnosis: DunkDiagnosis; offset: number | null };
 
 /** The sprint the speed tile shows: the shortest distance tested, closest to a run-up. */
 const SPRINT_ORDER = ['sprint_10', 'sprint_30'];
@@ -29,52 +32,47 @@ const SPRINT_ORDER = ['sprint_10', 'sprint_30'];
 export default function History() {
   const db = useSQLiteContext();
   const { current } = useAthlete();
+  const syncEpoch = useSyncEpoch();
   const topEdges = useTabTopEdges();
-  const [rows, setRows] = useState<Row[]>([]);
-  const [diagnosis, setDiagnosis] = useState<DunkDiagnosis | null>(null);
-  const [offset, setOffset] = useState<number | null>(null);
-  const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    if (!current) return;
-    try {
-      // Only metrics with data, in registry order; custom sprint distances aren't in the registry, so they come last.
-      const counts = await sessionCounts(db, current.id);
-      const known = METRICS.filter((m) => counts[m.code]);
-      const extra = Object.keys(counts)
-        .filter((c) => !known.some((m) => m.code === c))
-        .map(getMetric)
-        .filter((m): m is MetricDef => m != null);
-      const defs = [...known, ...extra];
-      const [nextRows, nextDiagnosis, nextOffset] = await Promise.all([
-        Promise.all(
-          defs.map(async (m) => ({
-            def: m,
-            color: metricColor(m),
-            results: await listMetricResults(db, current.id, m),
-            ...(m.category === 'speed' ? { timings: await sessionTimings(db, current.id, m.code) } : {}),
-          })),
-        ),
-        loadDiagnosis(db, current),
-        touchOffsetFor(db, current.id),
-      ]);
-      // All at once, so a read that fails half-way never leaves one athlete's rows beside another's diagnosis.
-      setRows(nextRows);
-      setDiagnosis(nextDiagnosis);
-      setOffset(nextOffset);
-      setLoaded(true);
-      setError(null);
-    } catch (e) {
-      setError(String(e));
-    }
-  }, [db, current]);
+  const load = useCallback(async (): Promise<HistoryData> => {
+    const athlete = current!;
+    // Only metrics with data, in registry order; custom sprint distances aren't in the registry, so they come last.
+    const counts = await sessionCounts(db, athlete.id);
+    const known = METRICS.filter((m) => counts[m.code]);
+    const extra = Object.keys(counts)
+      .filter((c) => !known.some((m) => m.code === c))
+      .map(getMetric)
+      .filter((m): m is MetricDef => m != null);
+    const defs = [...known, ...extra];
+    const [nextRows, nextDiagnosis, nextOffset] = await Promise.all([
+      Promise.all(
+        defs.map(async (m) => ({
+          def: m,
+          color: metricColor(m),
+          results: await listMetricResults(db, athlete.id, m),
+          ...(m.category === 'speed' ? { timings: await sessionTimings(db, athlete.id, m.code) } : {}),
+        })),
+      ),
+      cachedDiagnosis(db, athlete, syncEpoch),
+      touchOffsetFor(db, athlete.id),
+    ]);
+    return { rows: nextRows, diagnosis: nextDiagnosis, offset: nextOffset };
+  }, [db, current, syncEpoch]);
 
-  useFocusEffect(
-    useCallback(() => {
-      load();
-    }, [load]),
-  );
+  const { data, error, reload } = useAsyncLoad<HistoryData>({
+    enabled: current != null,
+    scopeKey: current?.id ?? null,
+    cacheKey: current ? `history:${athleteProfileKey(current)}` : null,
+    db,
+    syncEpoch,
+    load,
+  });
+
+  const loaded = data != null;
+  const rows = data?.rows ?? [];
+  const diagnosis = data?.diagnosis ?? null;
+  const offset = data?.offset ?? null;
 
   const withData = rows.filter((r) => r.results.length > 0);
   const results = (code: string) => rows.find((r) => r.def.code === code)?.results ?? [];
@@ -129,7 +127,7 @@ export default function History() {
           </Rise>
         )}
 
-        {error && <LoadFailed title={tr('历史没加载出来')} error={error} onRetry={load} />}
+        {error && <LoadFailed title={tr('历史没加载出来')} error={error} onRetry={reload} />}
         {!loaded && !error && <Loading />}
 
         {loaded && withData.length === 0 && <Empty title={tr('还没有记录')} hint={tr('去首页做一次测试，成绩会出现在这里。')} />}

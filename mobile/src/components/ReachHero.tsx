@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
 import Svg, { Defs, Line, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 
@@ -31,10 +31,20 @@ const cm = (v: number) => (Number.isInteger(v) ? String(v) : decimal(v, 1));
  * under the athlete's best touch swing aside bottom to top and the marker rises up the pole to the touch: it shows
  * where the touch is, once, then the picture stays still.
  */
-export function ReachHero({ diagnosis: d, standingReach, name, onSwitchAthlete }: { diagnosis: DunkDiagnosis; standingReach: number | null; name: string; onSwitchAthlete: () => void }) {
+export const ReachHero = memo(function ReachHero({
+  diagnosis: d,
+  standingReach,
+  name,
+  onSwitchAthlete,
+}: {
+  diagnosis: DunkDiagnosis;
+  standingReach: number | null;
+  name: string;
+  onSwitchAthlete: () => void;
+}) {
   const touch = d.touch.value;
-  const layout = reachVanes(touch, d.line, RIM_CM);
-  const ruler = reachRuler(touch, standingReach, d.line);
+  const layout = useMemo(() => reachVanes(touch, d.line, RIM_CM), [touch, d.line]);
+  const ruler = useMemo(() => reachRuler(touch, standingReach, d.line), [touch, standingReach, d.line]);
   const y = (f: number) => V_TOP + f * V_SPAN;
   const markerY = layout.touchY == null ? null : y(layout.touchY);
   const lineY = y(layout.lineY);
@@ -43,6 +53,10 @@ export function ReachHero({ diagnosis: d, standingReach, name, onSwitchAthlete }
   const reduce = useReduceMotion();
   const [sweep] = useState(() => new Animated.Value(0));
   const [markerPos] = useState(() => new Animated.Value(HEIGHT));
+  const trailScaleY = useMemo(
+    () => markerPos.interpolate({ inputRange: [0, HEIGHT], outputRange: [1, 0], extrapolate: 'clamp' }),
+    [markerPos],
+  );
   const mounted = useRef(false);
   useEffect(() => {
     if (reduce == null) return;
@@ -68,7 +82,7 @@ export function ReachHero({ diagnosis: d, standingReach, name, onSwitchAthlete }
     return () => move.stop();
   }, [reduce, sweep, markerPos, markerY]);
 
-  const swept = layout.vanes.filter((v) => v.state === 'swept').length;
+  const swept = useMemo(() => layout.vanes.filter((v) => v.state === 'swept').length, [layout.vanes]);
   const known = d.gapCm != null;
   const touchLabel = d.touch.source === 'approach' ? tr('助跑摸高') : tr('原地估算');
 
@@ -122,7 +136,7 @@ export function ReachHero({ diagnosis: d, standingReach, name, onSwitchAthlete }
                 {
                   top: 0,
                   height: HEIGHT,
-                  transform: [{ scaleY: markerPos.interpolate({ inputRange: [0, HEIGHT], outputRange: [1, 0], extrapolate: 'clamp' }) }],
+                  transform: [{ scaleY: trailScaleY }],
                 },
               ]}
             />
@@ -186,31 +200,25 @@ export function ReachHero({ diagnosis: d, standingReach, name, onSwitchAthlete }
       </View>
     </View>
   );
-}
+});
 
-function VaneBar({ v, top, sweep, order, swept }: { v: Vane; top: number; sweep: Animated.Value; order: number; swept: number }) {
+const VaneBar = memo(function VaneBar({ v, top, sweep, order, swept }: { v: Vane; top: number; sweep: Animated.Value; order: number; swept: number }) {
   const width = v.major ? VANE_LONG : VANE_SHORT;
-  if (v.state !== 'swept') {
+  const animStyle = useMemo(() => {
+    if (v.state !== 'swept') return null;
+    // Bottom vanes swing first, as a hand sweeping up the pole would push them.
+    const start = swept > 1 ? (order / (swept - 1)) * 0.6 : 0;
+    const t = sweep.interpolate({ inputRange: [0, start, start + 0.4, 1], outputRange: [0, 0, 1, 1], extrapolate: 'clamp' });
+    return {
+      opacity: t.interpolate({ inputRange: [0, 1], outputRange: [IDLE_OPACITY, SWEPT_OPACITY] }),
+      transform: [{ perspective: 300 }, { rotateY: t.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '-72deg'] }) }],
+    };
+  }, [v.state, sweep, order, swept]);
+  if (v.state !== 'swept' || !animStyle) {
     return <Animated.View style={[styles.vane, { top, width, backgroundColor: v.state === 'gap' ? colors.accent : colors.vane, opacity: v.state === 'gap' ? 1 : IDLE_OPACITY }]} />;
   }
-  // Bottom vanes swing first, as a hand sweeping up the pole would push them.
-  const start = swept > 1 ? (order / (swept - 1)) * 0.6 : 0;
-  const t = sweep.interpolate({ inputRange: [0, start, start + 0.4, 1], outputRange: [0, 0, 1, 1], extrapolate: 'clamp' });
-  return (
-    <Animated.View
-      style={[
-        styles.vane,
-        {
-          top,
-          width,
-          backgroundColor: colors.vane,
-          opacity: t.interpolate({ inputRange: [0, 1], outputRange: [IDLE_OPACITY, SWEPT_OPACITY] }),
-          transform: [{ perspective: 300 }, { rotateY: t.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '-72deg'] }) }],
-        },
-      ]}
-    />
-  );
-}
+  return <Animated.View style={[styles.vane, { top, width, backgroundColor: colors.vane }, animStyle]} />;
+});
 
 const styles = StyleSheet.create({
   hero: { height: HEIGHT, marginHorizontal: -20 },
