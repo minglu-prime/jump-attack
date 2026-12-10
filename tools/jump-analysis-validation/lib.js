@@ -112,19 +112,45 @@ async function encodeAll(scenePath, jobs, onDone = () => {}) {
  * Opens the app's frame-reading page for a clip in a browser page and returns a function that runs the app's two
  * passes against it (coarse, then fine), as the analysis screen does on the phone.
  */
+const NEXT_TIMEOUT_MS = 60_000;
+
 async function openReader(page, url) {
   const inbox = [];
   let wake = null;
+  let crashed = null;
+  page.on('crash', () => {
+    crashed = new Error('Browser page crashed');
+    if (wake) {
+      const w = wake;
+      wake = null;
+      w();
+    }
+  });
   await page.exposeFunction('__toNode', (m) => {
     inbox.push(m);
-    if (wake) wake();
+    if (wake) {
+      const w = wake;
+      wake = null;
+      w();
+    }
   });
   await page.addInitScript(() => (window.onGrabberMessage = (m) => window.__toNode(m)));
   const next = async (...types) => {
     for (;;) {
+      if (crashed) throw crashed;
       const i = inbox.findIndex((m) => types.includes(m.type) || m.type === 'error');
       if (i >= 0) return inbox.splice(i, 1)[0];
-      await new Promise((r) => (wake = r));
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (wake === done) wake = null;
+          reject(new Error(`Timed out waiting for page message (${types.join('|')}) after ${NEXT_TIMEOUT_MS}ms`));
+        }, NEXT_TIMEOUT_MS);
+        const done = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        wake = done;
+      });
     }
   };
   await page.goto(url);

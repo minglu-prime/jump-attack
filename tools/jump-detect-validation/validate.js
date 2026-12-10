@@ -20,11 +20,23 @@
  */
 const { execFileSync, spawn } = require('child_process');
 const fs = require('fs');
-const http = require('http');
 const os = require('os');
 const path = require('path');
 
 const lib = require('../jump-analysis-validation/lib');
+
+const NEXT_TIMEOUT_MS = 60_000;
+
+function parseFrameRate(raw) {
+  const parts = raw.trim().split('/');
+  if (parts.length === 1) return Number(parts[0]);
+  const num = Number(parts[0]);
+  const den = Number(parts[1]);
+  if (!Number.isFinite(num) || !Number.isFinite(den) || den === 0) {
+    throw new Error(`Invalid frame rate: ${raw}`);
+  }
+  return num / den;
+}
 
 const args = process.argv.slice(2);
 const opt = (name, dflt) => {
@@ -110,45 +122,45 @@ function encode(S, o, file) {
   });
 }
 
-function serve(root, port) {
-  const TYPES = { '.mp4': 'video/mp4', '.html': 'text/html' };
-  return new Promise((resolve) => {
-    const srv = http
-      .createServer((q, s) => {
-        const f = path.join(root, decodeURIComponent(q.url.split('?')[0]));
-        if (!fs.existsSync(f)) return s.writeHead(404), s.end();
-        const size = fs.statSync(f).size;
-        const type = TYPES[path.extname(f)] || 'application/octet-stream';
-        // Browsers only seek in media served with byte ranges.
-        const m = /bytes=(\d*)-(\d*)/.exec(q.headers.range || '');
-        if (m) {
-          const a = m[1] ? +m[1] : 0;
-          const b = m[2] ? +m[2] : size - 1;
-          s.writeHead(206, { 'Content-Type': type, 'Content-Range': `bytes ${a}-${b}/${size}`, 'Accept-Ranges': 'bytes', 'Content-Length': b - a + 1 });
-          return fs.createReadStream(f, { start: a, end: b }).pipe(s);
-        }
-        s.writeHead(200, { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Length': size });
-        fs.createReadStream(f).pipe(s);
-      })
-      .listen(port, () => resolve(srv));
-  });
-}
-
 /** Runs the app's two passes against the page, as AutoMarker does on the phone. */
 async function detect(A, page, clip, frames, fileFps, captureFps, kind) {
   const inbox = [];
   let wake = null;
+  let crashed = null;
+  page.on('crash', () => {
+    crashed = new Error('Browser page crashed');
+    if (wake) {
+      const w = wake;
+      wake = null;
+      w();
+    }
+  });
   await page.exposeFunction('__toNode', (m) => {
     inbox.push(m);
-    if (wake) wake();
+    if (wake) {
+      const w = wake;
+      wake = null;
+      w();
+    }
   });
   await page.addInitScript(() => (window.onGrabberMessage = (m) => window.__toNode(m)));
   // Messages are taken in the order the page sent them.
   const next = async (...types) => {
     for (;;) {
+      if (crashed) throw crashed;
       const i = inbox.findIndex((m) => types.includes(m.type) || m.type === 'error');
       if (i >= 0) return inbox.splice(i, 1)[0];
-      await new Promise((r) => (wake = r));
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (wake === done) wake = null;
+          reject(new Error(`Timed out waiting for page message (${types.join('|')}) after ${NEXT_TIMEOUT_MS}ms`));
+        }, NEXT_TIMEOUT_MS);
+        const done = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        wake = done;
+      });
     }
   };
   await page.goto(clip);
@@ -199,7 +211,7 @@ async function main() {
       const mp4 = path.join(OUT, `${path.parse(file).name}.mp4`);
       execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-i', src, '-map', '0:v:0', '-fps_mode', 'passthrough', '-c:v', 'libx264', '-crf', '16', '-pix_fmt', 'yuv420p', mp4]);
       const count = Number(execFileSync('ffprobe', ['-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', mp4]).toString().trim());
-      const fileFps = eval(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=r_frame_rate', '-of', 'csv=p=0', mp4]).toString().trim());
+      const fileFps = parseFrameRate(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=r_frame_rate', '-of', 'csv=p=0', mp4]).toString());
       const truth = { takeoff: +takeoff, landing: +landing, ...(touchdown ? { touchdown: +touchdown } : {}) };
       cases.push({ name: path.parse(file).name, kind: touchdown ? 'drop' : 'jump', video: path.basename(mp4), frames: count, fileFps, captureFps: +fps, truth });
     }
@@ -222,7 +234,8 @@ async function main() {
     process.stdout.write('\n');
   }
 
-  const srv = await serve(OUT, 8199);
+  const srv = await lib.serve(OUT, 0);
+  const { port } = srv.address();
   const browser = await chromium.launch();
   const results = [];
   for (const c of cases) {
@@ -231,7 +244,7 @@ async function main() {
     const page = await browser.newPage();
     let r;
     try {
-      r = await detect(A, page, `http://localhost:8199/${html}`, c.frames, c.fileFps, c.captureFps, c.kind);
+      r = await detect(A, page, `http://127.0.0.1:${port}/${html}`, c.frames, c.fileFps, c.captureFps, c.kind);
     } catch (e) {
       r = { ok: false, problem: 'error', message: String(e) };
     }
