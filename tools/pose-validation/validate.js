@@ -14,8 +14,10 @@
  * real clips against hand marks and a wall reading). Writes report.json and report.md to --out (default: a temp folder).
  */
 const fs = require('fs');
+const Module = require('module');
 const os = require('os');
 const path = require('path');
+const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 
 const { compile } = require('../jump-analysis-validation/lib');
 
@@ -23,7 +25,6 @@ const args = process.argv.slice(2);
 const opt = (name, dflt) => (args.includes(name) ? args[args.indexOf(name) + 1] : dflt);
 const SEEDS = Number(opt('--seeds', 40));
 const ONLY = opt('--ways', null)?.split(',');
-const OUT = path.resolve(opt('--out', fs.mkdtempSync(path.join(os.tmpdir(), 'pose-validation-'))));
 
 /** Ways of filming: the guide's, then each thing a real take gets wrong on its own. */
 const ALL_WAYS = [
@@ -201,33 +202,76 @@ function table(byMetric, passLine) {
   return lines.join('\n');
 }
 
-function main() {
+function runWay(S, R, T, LM, way, seeds) {
+  const clips = [];
+  for (let i = 0; i < seeds; i++) {
+    const seed = 1000 + i;
+    const scene = S.poseScene({ ...way.over, seed });
+    const r = measure(S, R, T, LM, scene, way);
+    const clip = { way: way.key, seed, ok: r.ok, problem: r.ok ? null : r.problem, metrics: {} };
+    if (r.ok) {
+      for (const m of METRICS) {
+        const got = r.result.metrics[m.key];
+        const truth = m.truth(scene.truth);
+        if (got && truth != null) clip.metrics[m.key] = { value: got.value, error: got.error, status: got.status, truth };
+      }
+      clip.flags = r.result.flags;
+    }
+    clips.push(clip);
+  }
+  return clips;
+}
+
+function runWorker() {
+  const { build, items, seeds } = workerData;
+  const resolve = Module._resolveFilename;
+  Module._resolveFilename = function (req, ...rest) {
+    return resolve.call(this, req.startsWith('@/') ? path.join(build, req.slice(2)) : req, ...rest);
+  };
+  const T = require(path.join(build, 'domain/technique'));
+  const R = require(path.join(build, 'domain/techniqueRead'));
+  const S = require(path.join(build, 'domain/testing/poseScene'));
+  const { LM } = require(path.join(build, 'domain/pose'));
+
+  const results = [];
+  for (const { idx, way } of items) {
+    results.push({ idx, key: way.key, clips: runWay(S, R, T, LM, way, seeds) });
+  }
+  parentPort.postMessage(results);
+}
+
+async function main() {
+  const OUT = path.resolve(opt('--out', fs.mkdtempSync(path.join(os.tmpdir(), 'pose-validation-'))));
   const M = compile(OUT, ['domain/technique.ts', 'domain/techniqueRead.ts', 'domain/testing/poseScene.ts']);
   const T = M('domain/technique');
-  const R = M('domain/techniqueRead');
-  const S = M('domain/testing/poseScene');
-  const { LM } = M('domain/pose');
 
-  const clips = [];
-  for (const way of WAYS) {
-    for (let i = 0; i < SEEDS; i++) {
-      const seed = 1000 + i;
-      const scene = S.poseScene({ ...way.over, seed });
-      const r = measure(S, R, T, LM, scene, way);
-      const clip = { way: way.key, seed, ok: r.ok, problem: r.ok ? null : r.problem, metrics: {} };
-      if (r.ok) {
-        for (const m of METRICS) {
-          const got = r.result.metrics[m.key];
-          const truth = m.truth(scene.truth);
-          if (got && truth != null) clip.metrics[m.key] = { value: got.value, error: got.error, status: got.status, truth };
-        }
-        clip.flags = r.result.flags;
-      }
-      clips.push(clip);
-    }
-    process.stdout.write(`${way.key} `);
-  }
+  const clipsByWay = new Array(WAYS.length);
+  const numWorkers = Math.min(os.cpus().length, WAYS.length);
+  const buckets = Array.from({ length: numWorkers }, () => []);
+  WAYS.forEach((way, idx) => buckets[idx % numWorkers].push({ idx, way }));
+
+  const build = path.join(OUT, 'build');
+  await Promise.all(
+    buckets.map(
+      (items) =>
+        new Promise((resolve, reject) => {
+          const w = new Worker(__filename, { workerData: { build, items, seeds: SEEDS } });
+          w.on('message', (results) => {
+            for (const { idx, key, clips } of results) {
+              clipsByWay[idx] = clips;
+              process.stdout.write(`${key} `);
+            }
+            resolve();
+          });
+          w.on('error', reject);
+          w.on('exit', (code) => {
+            if (code !== 0) reject(new Error(`Worker exited with code ${code}`));
+          });
+        }),
+    ),
+  );
   process.stdout.write('\n');
+  const clips = clipsByWay.flat();
 
   const rowsOf = (pick, key) => clips.filter(pick).flatMap((c) => (c.metrics[key] ? [c.metrics[key]] : []));
   const overall = Object.fromEntries(METRICS.map((m) => [m.key, stats(rowsOf(() => true, m.key))]));
@@ -277,4 +321,11 @@ function main() {
   console.log(`\nreport: ${path.join(OUT, 'report.md')}`);
 }
 
-main();
+if (isMainThread) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+} else {
+  runWorker();
+}

@@ -88,7 +88,7 @@ const CHECKS = {
   },
   // Bar speed: the quick synthetic set (10 squat videos), the app's tracker and analyser as shipped.
   vbt: {
-    command: (out) => ['python3', [path.join(REPO, 'tools/vbt-validation/evaluate.py'), '--quick', '--work', out]],
+    command: (out) => ['python3', [path.join(REPO, 'tools/vbt-validation/evaluate.py'), '--quick', '--app-only', '--work', out]],
     report: 'results.json',
     figures: (r) => {
       const k = 'app+app';

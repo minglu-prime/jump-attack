@@ -149,12 +149,15 @@ def run_cv_tracker(truths: list[dict], data: str, out: str, jobs: int, fresh: bo
                 log(f'  opencv tracker {name}: ERROR {err}')
 
 
-def run_analysers(truths: list[dict], work: str, src: str, cutoff: float) -> None:
+def run_analysers(truths: list[dict], work: str, src: str, cutoff: float, app_only: bool = False) -> None:
     jobs = []
-    for tracker in ('app', 'opencv'):
+    trackers = ('app',) if app_only else ('app', 'opencv')
+    for tracker in trackers:
         for g in truths:
             s = os.path.join(work, tracker, g['name'] + '.samples.json')
             jobs.append({'samples': s, 'timeScale': g['time_scale'], 'out': os.path.join(work, tracker, g['name'] + '.app.json')})
+            if app_only:
+                continue
             with open(s) as fh:
                 data = json.load(fh)
             try:
@@ -240,15 +243,15 @@ def tracking_error(g: dict, samples: dict) -> dict | None:
     }
 
 
-def score(truths: list[dict], work: str) -> dict:
+def score(truths: list[dict], work: str, pipelines: list[tuple[str, str]] = PIPELINES, trackers: tuple[str, ...] = ('app', 'opencv')) -> dict:
     reps: list[dict] = []
     videos: dict[str, dict] = {}
-    detect: dict[str, dict] = {pkey(p): {'tp': 0, 'fp': 0, 'fn': 0, 'rejected_true': 0, 'rejected_false': 0} for p in PIPELINES}
+    detect: dict[str, dict] = {pkey(p): {'tp': 0, 'fp': 0, 'fn': 0, 'rejected_true': 0, 'rejected_false': 0} for p in pipelines}
     failures: list[dict] = []
     for g in truths:
         cond = conditions(g)
         v = {'conditions': cond, 'spec': g['spec'], 'gt_reps': len(g['reps']), 'tracking': {}, 'pipelines': {}}
-        for tracker in ('app', 'opencv'):
+        for tracker in trackers:
             with open(os.path.join(work, tracker, g['name'] + '.samples.json')) as fh:
                 samples = json.load(fh)
             te = tracking_error(g, samples)
@@ -257,7 +260,7 @@ def score(truths: list[dict], work: str) -> dict:
                 failures.append({'video': g['name'], 'stage': f'{tracker} tracker', 'what': samples['error']})
             elif samples.get('lost'):
                 failures.append({'video': g['name'], 'stage': f'{tracker} tracker', 'what': 'lost the plate'})
-        for p in PIPELINES:
+        for p in pipelines:
             k = pkey(p)
             with open(os.path.join(work, p[0], f"{g['name']}.{p[1]}.json")) as fh:
                 res = json.load(fh)
@@ -295,10 +298,10 @@ def score(truths: list[dict], work: str) -> dict:
     return {'reps': reps, 'videos': videos, 'detection': detect, 'failures': failures}
 
 
-def summarise(scored: dict, truths: list[dict]) -> dict:
+def summarise(scored: dict, truths: list[dict], pipelines: list[tuple[str, str]] = PIPELINES) -> dict:
     reps = scored['reps']
     out: dict = {'overall': {}, 'by_zone': {}, 'by_condition': {}, 'retest': {}, 'detection': {}}
-    for p in PIPELINES:
+    for p in pipelines:
         k = pkey(p)
         rs = [r for r in reps if r['pipeline'] == k]
         d = scored['detection'][k]
@@ -433,7 +436,7 @@ def table(head: list[str], rows: list[list[str]]) -> str:
     return '\n'.join(out)
 
 
-def report(results: dict) -> str:
+def report(results: dict, pipelines: list[tuple[str, str]] = PIPELINES, trackers: tuple[str, ...] = ('app', 'opencv')) -> str:
     s = results['summary']
     lines = [
         '# VBT validation report (synthetic)',
@@ -451,21 +454,21 @@ def report(results: dict) -> str:
         '## Summary: MCV',
         '',
         table(['pipeline', *AGREE_HEAD, 'proportional bias (slope, p)'], [
-            [LABEL[p], *agreement_row(s['overall'][pkey(p)].get('mcv', {})), prop(s['overall'][pkey(p)].get('mcv', {}))] for p in PIPELINES
+            [LABEL[p], *agreement_row(s['overall'][pkey(p)].get('mcv', {})), prop(s['overall'][pkey(p)].get('mcv', {}))] for p in pipelines
         ]),
         '',
         '## Rep detection',
         '',
         table(['pipeline', 'precision', 'recall', 'F1', 'TP', 'extra (FP)', 'missed (FN)', 'rejected, was a true rep', 'rejected, no true rep'], [
             [LABEL[p], f(d['precision']), f(d['recall']), f(d['f1']), str(d['tp']), str(d['fp']), str(d['fn']), str(d['rejected_true']), str(d['rejected_false'])]
-            for p in PIPELINES
+            for p in pipelines
             for d in [s['detection'][pkey(p)]]
         ]),
         '',
     ]
     for metric, title in [('mcv', 'MCV (m/s)'), ('mpv', 'MPV (m/s)'), ('pv', 'Peak velocity (m/s)'), ('rom', 'ROM (m)')]:
         lines += [f'## {title} by velocity zone', '']
-        for p in PIPELINES:
+        for p in pipelines:
             z = s['by_zone'][pkey(p)].get(metric)
             if not z:
                 lines += [f'**{LABEL[p]}**: not reported by this pipeline.', '']
@@ -475,11 +478,11 @@ def report(results: dict) -> str:
             lines += [f'**{LABEL[p]}**', '', table(['zone', *AGREE_HEAD], rows), '']
     lines += ['## MCV by condition', '', 'Bias % and its 95 % LoA %, MAE (m/s), and recall (share of true reps found and accepted).', '']
     for cname in ('fps', 'timing', 'yaw', 'pitch', 'occlusion', 'resolution', 'style', 'image'):
-        levels = sorted({lv for p in PIPELINES for lv in s['by_condition'][pkey(p)].get(cname, {})})
+        levels = sorted({lv for p in pipelines for lv in s['by_condition'][pkey(p)].get(cname, {})})
         rows = []
         for lv in levels:
             row = [lv]
-            for p in PIPELINES:
+            for p in pipelines:
                 a = s['by_condition'][pkey(p)][cname].get(lv)
                 if not a:
                     row.append('–')
@@ -487,10 +490,10 @@ def report(results: dict) -> str:
                 loa = f"{f(a.get('loa_pct_low'), 1)}…{f(a.get('loa_pct_high'), 1)}" if 'loa_pct_low' in a else ''
                 row.append(f"{f(a.get('bias_pct'), 1, True) if 'bias_pct' in a else '–'} [{loa}] MAE {f(a.get('mae'))} · n {a['n']} · recall {f(a.get('recall'), 2)}")
             rows.append(row)
-        lines += [f'**{cname}**', '', table([cname, *[LABEL[p] for p in PIPELINES]], rows), '']
+        lines += [f'**{cname}**', '', table([cname, *[LABEL[p] for p in pipelines]], rows), '']
     lines += ['## Test–retest (the same reps filmed twice)', '', 'SEM and MDC95 of MCV between a video and its twin: same motion, camera moved slightly, new noise, shake, light and starting circle. This is measurement error only; a real retest adds the athlete\'s own variation.', '']
     rows = []
-    for p in PIPELINES:
+    for p in pipelines:
         rt = s['retest'].get(pkey(p))
         if not rt:
             continue
@@ -501,7 +504,7 @@ def report(results: dict) -> str:
     lines += [table(['pipeline', 'zone', 'pairs', 'SEM (m/s)', 'SEM %', 'MDC95 (m/s)', 'MDC95 %', 'ICC(2,1)'], rows) if rows else 'No retest pairs matched.', '']
     lines += ['## Tracking', '', 'Position error against the frame the tracker actually decoded (so timing errors are not counted here); timestamp offset is the tracker\'s time minus that frame\'s real time.', '']
     rows = []
-    for tracker in ('app', 'opencv'):
+    for tracker in trackers:
         for name, v in results['videos_detail'].items():
             t = v['tracking'][tracker]
             if 'error' in t:
@@ -509,7 +512,8 @@ def report(results: dict) -> str:
                 continue
             rows.append([tracker, name, f(t['rmse_px'], 2), f(t['p95_px'], 2), f(t['rmse_y_mm'], 2), f(t['scale_err_pct'], 2, True), f"{f(t['stamp_offset_ms_mean'], 1, True)} ± {f(t['stamp_offset_ms_sd'], 1)}", str(t['frames_skipped']), str(t['frames_repeated']), f(t['confident_share'], 3) + (' LOST' if t['lost'] else '')])
     lines += [table(['tracker', 'video', 'RMSE px', 'P95 px', 'RMSE y mm', 'scale err %', 'stamp offset ms', 'frames skipped', 'frames repeated', 'confident share'], rows), '']
-    lines += ['## What the MCV errors do to a 1RM estimate', '', one_rm_text(results['one_rm']), '']
+    if results['one_rm']:
+        lines += ['## What the MCV errors do to a 1RM estimate', '', one_rm_text(results['one_rm'], pipelines), '']
     lines += ['## Failures', '']
     if results['failures']:
         lines += [table(['video', 'stage', 'what'], [[x['video'], x['stage'], x['what']] for x in results['failures']]), '']
@@ -534,9 +538,9 @@ def prop(a: dict) -> str:
     return f"{a['prop_slope']:+.3f} (p {a['prop_p']:.2g})"
 
 
-def one_rm_text(o: dict) -> str:
+def one_rm_text(o: dict, pipelines: list[tuple[str, str]] = PIPELINES) -> str:
     rows = []
-    for p in PIPELINES:
+    for p in pipelines:
         x = o.get(pkey(p))
         if not x:
             continue
@@ -563,12 +567,15 @@ def main() -> None:
     ap.add_argument('--cutoff', type=float, default=6.0, help='reference analyser low-pass cutoff, Hz')
     ap.add_argument('--fresh', action='store_true', help='track every video again')
     ap.add_argument('--rescore', action='store_true', help='only analyse and score what is already tracked')
+    ap.add_argument('--app-only', action='store_true', help='run only the app tracker + app analyser pipeline (skip OpenCV and 1RM propagation)')
     a = ap.parse_args()
+    active_pipelines = [('app', 'app')] if a.app_only else PIPELINES
+    active_trackers = ('app',) if a.app_only else ('app', 'opencv')
     size = 'quick' if a.quick else a.size
     began = time.time()
     work = os.path.abspath(a.work)
     data = os.path.join(work, 'data')
-    for d in (data, os.path.join(work, 'app'), os.path.join(work, 'opencv')):
+    for d in (data, *(os.path.join(work, t) for t in active_trackers)):
         os.makedirs(d, exist_ok=True)
     src = os.path.abspath(a.app_src)
     src_hash = app_source_hash(src)
@@ -590,17 +597,18 @@ def main() -> None:
         t0 = time.time()
         run_app_tracker(truths, data, os.path.join(work, 'app'), a.pages, src, src_hash, a.fresh)
         timings['app_tracker_s'] = time.time() - t0
-        log('OpenCV tracker')
-        t0 = time.time()
-        run_cv_tracker(truths, data, os.path.join(work, 'opencv'), a.jobs, a.fresh)
-        timings['opencv_tracker_s'] = time.time() - t0
+        if not a.app_only:
+            log('OpenCV tracker')
+            t0 = time.time()
+            run_cv_tracker(truths, data, os.path.join(work, 'opencv'), a.jobs, a.fresh)
+            timings['opencv_tracker_s'] = time.time() - t0
     log('analysers')
     t0 = time.time()
-    run_analysers(truths, work, src, a.cutoff)
+    run_analysers(truths, work, src, a.cutoff, app_only=a.app_only)
     timings['analysers_s'] = time.time() - t0
     log('scoring')
-    scored = score(truths, work)
-    summary = summarise(scored, truths)
+    scored = score(truths, work, pipelines=active_pipelines, trackers=active_trackers)
+    summary = summarise(scored, truths, pipelines=active_pipelines)
     failures = [{'video': n, 'stage': 'render', 'what': 'failed to render'} for n in failed] + scored['failures']
     try:
         rev = subprocess.run(['git', '-C', REPO, 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True).stdout.strip()
@@ -615,10 +623,10 @@ def main() -> None:
         'app_hash': src_hash,
         'videos': len(truths),
         'gt_reps': sum(len(g['reps']) for g in truths),
-        'settings': {'cutoff_hz': a.cutoff, 'pages': a.pages, 'jobs': a.jobs},
+        'settings': {'cutoff_hz': a.cutoff, 'pages': a.pages, 'jobs': a.jobs, 'app_only': a.app_only},
         'timings_s': timings,
         'summary': summary,
-        'one_rm': one_rm_propagation(scored),
+        'one_rm': {} if a.app_only else one_rm_propagation(scored),
         'failures': failures,
         'videos_detail': scored['videos'],
         'reps': scored['reps'],
@@ -626,11 +634,11 @@ def main() -> None:
     results['minutes'] = (time.time() - began) / 60
     with open(os.path.join(work, 'results.json'), 'w') as fh:
         json.dump(results, fh, indent=1, default=float)
-    rep = report(results)
+    rep = report(results, pipelines=active_pipelines, trackers=active_trackers)
     with open(os.path.join(work, 'report.md'), 'w') as fh:
         fh.write(rep)
     log(f"done in {results['minutes']:.1f} min → {os.path.join(work, 'report.md')}")
-    for p in PIPELINES:
+    for p in active_pipelines:
         a_ = summary['overall'][pkey(p)].get('mcv', {})
         d = summary['detection'][pkey(p)]
         if a_:

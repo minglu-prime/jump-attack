@@ -32,6 +32,7 @@ import json
 import math
 import os
 import subprocess
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 
@@ -69,25 +70,36 @@ def frame_rate(video: str) -> float:
     return float(1 / np.median(np.diff(pts))) if len(pts) > 1 else 0.0
 
 
+def _prepare_and_track_cv(args: tuple[dict, str, str]) -> tuple[str, str, float, float]:
+    s, folder, work = args
+    src = os.path.join(folder, s['video'])
+    mp4 = os.path.join(work, 'video', os.path.splitext(s['video'])[0] + '.mp4')
+    to_h264(src, mp4)
+    fps = frame_rate(mp4)
+    slowmo = num(s.get('slowmo_fps', ''))
+    time_scale = fps / slowmo if slowmo and fps <= 30 and slowmo > fps else 1.0
+    hint = (num(s.get('circle_x', '')), num(s.get('circle_y', '')), num(s.get('circle_r', '')))
+    cv_out = os.path.join(work, 'opencv', s['name'] + '.samples.json')
+    if not os.path.exists(cv_out):
+        res = reference_tracker.track(mp4, hint if None not in hint else None, log=evaluate.log)
+        with open(cv_out, 'w') as fh:
+            json.dump(res, fh)
+    return s['name'], mp4, fps, time_scale
+
+
 def track_all(sets: list[dict], folder: str, work: str, pages: int, jobs: int) -> None:
     os.makedirs(os.path.join(work, 'video'), exist_ok=True)
     for tracker in ('app', 'opencv'):
         os.makedirs(os.path.join(work, tracker), exist_ok=True)
+    with ProcessPoolExecutor(max_workers=jobs) as pool:
+        prepared = list(pool.map(_prepare_and_track_cv, [(s, folder, work) for s in sets]))
     app_jobs = []
-    for s in sets:
-        src = os.path.join(folder, s['video'])
-        mp4 = os.path.join(work, 'video', os.path.splitext(s['video'])[0] + '.mp4')
-        to_h264(src, mp4)
+    for s, (_, mp4, fps, time_scale) in zip(sets, prepared):
         s['mp4'] = mp4
-        s['fps'] = frame_rate(mp4)
-        slowmo = num(s.get('slowmo_fps', ''))
-        s['time_scale'] = s['fps'] / slowmo if slowmo and s['fps'] <= 30 and slowmo > s['fps'] else 1.0
+        s['fps'] = fps
+        s['time_scale'] = time_scale
         hint = (num(s.get('circle_x', '')), num(s.get('circle_y', '')), num(s.get('circle_r', '')))
         cv_out = os.path.join(work, 'opencv', s['name'] + '.samples.json')
-        if not os.path.exists(cv_out):
-            res = reference_tracker.track(mp4, hint if None not in hint else None, log=evaluate.log)
-            with open(cv_out, 'w') as fh:
-                json.dump(res, fh)
         with open(cv_out) as fh:
             cv = json.load(fh)
         # The app's starting circle: the athlete's, else where the OpenCV search found the plate (the app snaps it).
