@@ -1,4 +1,4 @@
-import type { Session } from '@supabase/supabase-js';
+import type { Session, SupabaseClient } from '@supabase/supabase-js';
 import { useSQLiteContext } from 'expo-sqlite';
 import Storage from 'expo-sqlite/kv-store';
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -6,7 +6,7 @@ import { Alert, AppState, Keyboard, Platform } from 'react-native';
 
 import { toISODate } from '@/domain/dates';
 import { tr } from '@/i18n';
-import { authProblem, getSupabase } from '@/sync/client';
+import { authProblem, getClient, hasStoredSession, isCloudConfigured, markStoredSession } from '@/sync/client';
 import { supabaseBackups } from '@/sync/cloud';
 import { syncWithCloud, type SyncChoice, type SyncOutcome } from '@/sync/sync';
 
@@ -50,7 +50,9 @@ const STATUS: Record<'nothing' | 'uploaded' | 'downloaded', string> = { nothing:
  */
 export function SyncProvider({ children, remountChildren = true }: { children: ReactNode; remountChildren?: boolean }) {
   const db = useSQLiteContext();
-  const supabase = getSupabase();
+  const configured = isCloudConfigured();
+  const [supabase, setSupabase] = useState<SupabaseClient | null>(null);
+  const supabaseRef = useRef<SupabaseClient | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -60,6 +62,17 @@ export function SyncProvider({ children, remountChildren = true }: { children: R
   const asked = useRef(false);
   const userId = session?.user.id ?? null;
 
+  const ensureClient = useCallback(async (): Promise<SupabaseClient | null> => {
+    if (supabaseRef.current) return supabaseRef.current;
+    if (!configured) return null;
+    const loaded = await getClient();
+    if (loaded) {
+      supabaseRef.current = loaded;
+      setSupabase(loaded);
+    }
+    return loaded;
+  }, [configured]);
+
   const dataReplaced = useCallback(async () => {
     Keyboard.dismiss();
     setEpoch((e) => e + 1);
@@ -68,12 +81,13 @@ export function SyncProvider({ children, remountChildren = true }: { children: R
   /** One sync for an account; skipped while another is running. */
   const run = useCallback(
     async (uid: string, choice?: SyncChoice) => {
-      if (!supabase || running.current) return;
+      const client = supabase ?? supabaseRef.current;
+      if (!client || running.current) return;
       running.current = true;
       setBusy(true);
       let outcome: SyncOutcome;
       try {
-        outcome = await syncWithCloud(db, supabaseBackups(supabase, uid), Storage, uid, device(), choice);
+        outcome = await syncWithCloud(db, supabaseBackups(client, uid), Storage, uid, device(), choice);
       } catch (e) {
         console.error('Cloud sync failed:', e);
         setStatus(tr('出错了：{message}', { message: e instanceof Error ? e.message : String(e) }));
@@ -117,11 +131,30 @@ export function SyncProvider({ children, remountChildren = true }: { children: R
     }
   }, [conflict, syncNow]);
 
+  // Only load the Supabase SDK on cold start if this device already has a stored session.
+  useEffect(() => {
+    if (!configured) return;
+    let cancelled = false;
+    void hasStoredSession()
+      .then((stored) => {
+        if (!stored || cancelled) return;
+        return ensureClient();
+      })
+      .catch((e) => {
+        console.error('Could not initialize cloud sync client:', e);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [configured, ensureClient]);
+
   // Fires with the stored session when the app opens, and on every sign-in: both start a sync.
   useEffect(() => {
     if (!supabase) return;
     const { data } = supabase.auth.onAuthStateChange((event, s) => {
       setSession(s);
+      if (event === 'SIGNED_OUT') void markStoredSession(false);
+      else if (s) void markStoredSession(true);
       // Deferred: Supabase calls made inside this callback wait on the auth lock it holds.
       if (s && (event === 'INITIAL_SESSION' || event === 'SIGNED_IN')) setTimeout(() => void run(s.user.id), 0);
     });
@@ -144,18 +177,21 @@ export function SyncProvider({ children, remountChildren = true }: { children: R
 
   const value = useMemo<SyncContextValue>(() => {
     const auth = async (fn: 'signInWithPassword' | 'signUp', email: string, password: string) => {
-      if (!supabase) return tr('云端还没设置好。');
+      if (!configured) return tr('云端还没设置好。');
       try {
-        const { data, error } = await supabase.auth[fn]({ email: email.trim(), password });
+        const client = await ensureClient();
+        if (!client) return tr('云端还没设置好。');
+        const { data, error } = await client.auth[fn]({ email: email.trim(), password });
         if (error) return authProblem(error.message);
         if (!data.session) return tr('注册好了，去邮箱点一下确认链接，再回来登录。');
+        await markStoredSession(true);
         return null;
       } catch (e) {
         return authProblem(e instanceof Error ? e.message : String(e));
       }
     };
     return {
-      configured: supabase != null,
+      configured,
       email: session?.user.email ?? null,
       busy,
       status,
@@ -164,13 +200,15 @@ export function SyncProvider({ children, remountChildren = true }: { children: R
       signUp: (email, password) => auth('signUp', email, password),
       signOut: async () => {
         try {
-          const res = await supabase?.auth.signOut();
+          const client = supabaseRef.current ?? (configured ? await ensureClient() : null);
+          const res = await client?.auth.signOut();
           if (res?.error) {
             const problem = authProblem(res.error.message);
             setStatus(problem);
             Alert.alert(tr('出错了'), problem);
             return;
           }
+          await markStoredSession(false);
           setStatus(null);
           setConflict(null);
         } catch (e) {
@@ -184,7 +222,7 @@ export function SyncProvider({ children, remountChildren = true }: { children: R
       dataReplaced,
       epoch,
     };
-  }, [supabase, session, busy, status, conflict, syncNow, dataReplaced, epoch]);
+  }, [configured, ensureClient, session, busy, status, conflict, syncNow, dataReplaced, epoch]);
 
   return (
     <SyncEpochContext.Provider value={epoch}>

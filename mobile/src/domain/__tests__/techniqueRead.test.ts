@@ -67,6 +67,50 @@ describe('framesFromWire', () => {
     const frames = framesFromWire([a, [31, a[1], ...b.slice(2)] as WireFrame], 1920, 1080, 240);
     expect(frames.map((f) => f.poses.length)).toEqual([1, 0]);
   });
+
+  it('uses calibrated real VFR mediaTime for uneven frame intervals in low light', () => {
+    const scene = poseScene({ fps: 60 });
+    const [a, b, c] = read(scene, [0, 1, 2]);
+    // Simulate VFR drift (~15% slower than nominal 60 fps).
+    const vfr: WireFrame[] = [
+      [0, 0.0, ...a.slice(2)] as WireFrame,
+      [1, 0.019, ...b.slice(2)] as WireFrame,
+      [2, 0.039, ...c.slice(2)] as WireFrame,
+    ];
+    const frames = framesFromWire(vfr, scene.width, scene.height, 60);
+    expect(frames.map((f) => f.t)).toEqual([0.0, 0.019, 0.039]);
+  });
+
+  it('scales slow-motion container mediaTime by fileFps / captureFps (avoiding 8x stretch on iOS 240fps in 30fps container)', () => {
+    const scene = poseScene({ fps: 240 });
+    const [a, b, c] = read(scene, [0, 4, 8]);
+    // 240 fps slow-motion stored in a 30 fps container: browser mediaTime runs 8x slower than real time.
+    const slowMo: WireFrame[] = [
+      [0, 0 / 30, ...a.slice(2)] as WireFrame,
+      [4, 4 / 30 + 0.002, ...b.slice(2)] as WireFrame,
+      [8, 8 / 30 + 0.004, ...c.slice(2)] as WireFrame,
+    ];
+    // Explicit fileFps = 30 -> exact 30 / 240 = 1/8 scale.
+    const withFileFps = framesFromWire(slowMo, scene.width, scene.height, 240, 30);
+    expect(withFileFps[1].t).toBeCloseTo((4 / 30 + 0.002) * (30 / 240), 9);
+    expect(withFileFps[2].t).toBeCloseTo((8 / 30 + 0.004) * (30 / 240), 9);
+    // Omitted fileFps -> infers 8x slow-motion factor automatically without 8x blowup.
+    const inferred = framesFromWire(slowMo, scene.width, scene.height, 240);
+    expect(inferred[1].t).toBeCloseTo((4 / 30 + 0.002) / 8, 9);
+    expect(inferred[2].t).toBeCloseTo((8 / 30 + 0.004) / 8, 9);
+  });
+
+  it('falls back cleanly to frame / captureFps when browser mediaTime is non-monotonic or missing', () => {
+    const scene = poseScene({ fps: 60 });
+    const [a, b, c] = read(scene, [0, 1, 2]);
+    const backwards: WireFrame[] = [
+      [0, 0.02, ...a.slice(2)] as WireFrame,
+      [1, 0.01, ...b.slice(2)] as WireFrame,
+      [2, 0.03, ...c.slice(2)] as WireFrame,
+    ];
+    const frames = framesFromWire(backwards, scene.width, scene.height, 60);
+    expect(frames.map((f) => f.t)).toEqual([0, 1 / 60, 2 / 60]);
+  });
 });
 
 describe('denseSquares', () => {

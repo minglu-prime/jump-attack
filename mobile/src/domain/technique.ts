@@ -349,8 +349,10 @@ function invert(m: number[][]): number[][] | null {
 function flightJitter(ts: number[], ys: number[], fps: number): number {
   const d2: number[] = [];
   for (let i = 1; i + 1 < ts.length; i++) {
-    // Only three frames in a row: a frame the model missed would make the step uneven.
-    if (abs((ts[i] - ts[i - 1]) * fps - 1) < 0.01 && abs((ts[i + 1] - ts[i]) * fps - 1) < 0.01) d2.push(ys[i + 1] - 2 * ys[i] + ys[i - 1]);
+    // Only three frames in a row: a frame the model missed would make the step uneven (allow VFR jitter up to 25%).
+    const dt1 = (ts[i] - ts[i - 1]) * fps;
+    const dt2 = (ts[i + 1] - ts[i]) * fps;
+    if (abs(dt1 - 1) < 0.25 && abs(dt2 - 1) < 0.25) d2.push(ys[i + 1] - 2 * ys[i] + ys[i - 1]);
   }
   if (d2.length < 5) return 0;
   const m = median(d2);
@@ -562,10 +564,10 @@ const toPicture = (f: Frame, w: Pt): Pt => ({ x: f.origin.x + w.x * f.xAxis.x + 
 // 3. Series.
 
 type Track2 = { x: number[]; y: number[] };
-/** Per frame of the stretch: its file frame, whether the model lost the athlete there, and the paths (gaps bridged). */
-type Series = { frame: number[]; lost: boolean[]; com: Track2; hip: Track2; feet: Record<Side, { heel: Track2; toe: Track2 }> };
+/** Per frame of the stretch: its file frame, real timestamp (s), whether the model lost the athlete there, and the paths (gaps bridged). */
+type Series = { frame: number[]; t: number[]; lost: boolean[]; com: Track2; hip: Track2; feet: Record<Side, { heel: Track2; toe: Track2 }> };
 
-function seriesOf(poses: (Pose | null)[], frames: PoseFrame[], f: Frame, maxGap: number, comPic: (Pt | null)[]): Series {
+function seriesOf(poses: (Pose | null)[], frames: PoseFrame[], f: Frame, maxGap: number, comPic: (Pt | null)[], fps: number): Series {
   const pick = (fn: (p: Pose) => Pt): Track2 => {
     const pts = poses.map((p) => (p ? toWorld(f, fn(p)) : null));
     return { x: bridge(pts.map((q) => (q ? q.x : NaN)), maxGap), y: bridge(pts.map((q) => (q ? q.y : NaN)), maxGap) };
@@ -573,7 +575,16 @@ function seriesOf(poses: (Pose | null)[], frames: PoseFrame[], f: Frame, maxGap:
   const comWorld = comPic.map((c) => (c ? toWorld(f, c) : null));
   const com: Track2 = { x: bridge(comWorld.map((q) => (q ? q.x : NaN)), maxGap), y: bridge(comWorld.map((q) => (q ? q.y : NaN)), maxGap) };
   const foot = (s: Side) => ({ heel: pick((p) => p[SIDE[s].heel]), toe: pick((p) => p[SIDE[s].toe]) });
-  return { frame: frames.map((fr) => fr.frame), lost: poses.map((p) => !p), com, hip: pick(hipCentre), feet: { left: foot('left'), right: foot('right') } };
+  let validT = frames.length > 0;
+  for (let i = 0; i < frames.length; i++) {
+    const ti = frames[i].t;
+    if (!Number.isFinite(ti) || ti < 0 || (i > 0 && frames[i].frame > frames[i - 1].frame && ti < frames[i - 1].t)) {
+      validT = false;
+      break;
+    }
+  }
+  const t = validT ? frames.map((fr) => fr.t) : frames.map((fr) => fr.frame / fps);
+  return { frame: frames.map((fr) => fr.frame), t, lost: poses.map((p) => !p), com, hip: pick(hipCentre), feet: { left: foot('left'), right: foot('right') } };
 }
 
 /** Speed of a point along a smoothed path, px/s, by central differences. */
@@ -591,6 +602,23 @@ function frameAt(s: Series, idx: number): number {
   const i = max(0, min(s.frame.length - 1, Math.floor(idx)));
   const j = min(s.frame.length - 1, i + 1);
   return s.frame[i] + (j > i ? (s.frame[j] - s.frame[i]) * (idx - i) : idx - i);
+}
+
+/** Real time (s) at a fractional file frame `f`, linearly interpolated from `s.t` (exact `f / fps` on CFR clips). */
+function timeOfFrame(s: Series, f: number, fps: number): number {
+  const n = s.frame.length;
+  if (!n) return f / fps;
+  if (f <= s.frame[0]) return s.t[0] + (f - s.frame[0]) / fps;
+  if (f >= s.frame[n - 1]) return s.t[n - 1] + (f - s.frame[n - 1]) / fps;
+  let lo = 0;
+  let hi = n - 1;
+  while (lo + 1 < hi) {
+    const m = (lo + hi) >> 1;
+    if (s.frame[m] <= f) lo = m;
+    else hi = m;
+  }
+  const df = s.frame[hi] - s.frame[lo];
+  return df > 0 ? s.t[lo] + ((f - s.frame[lo]) / df) * (s.t[hi] - s.t[lo]) : s.t[lo];
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -633,8 +661,9 @@ type Floor = { c1: number; level: (x: number, side: Side) => number; on: number;
 type StillSet = { X: number[]; Y: number[] };
 type StillRaw = { rx: number[]; ry: number[]; sx: number[]; sy: number[] };
 
-/** Where the heels and toes stood still (raw x/y and smoothed sx/sy so releveling can rotate still points directly). */
-function stillRawPoints(traces: Record<Side, FootTrace>, side: Side): StillRaw {
+/** Where the heels and toes stood still (raw x/y and smoothed sx/sy so releveling can rotate still points directly).
+ *  When `maxComY` is given, frames whose COM is far above the running baseline (e.g. hanging still from the rim) are excluded. */
+function stillRawPoints(traces: Record<Side, FootTrace>, side: Side, comY?: number[], maxComY = Infinity): StillRaw {
   const rx: number[] = [];
   const ry: number[] = [];
   const sx: number[] = [];
@@ -643,6 +672,7 @@ function stillRawPoints(traces: Record<Side, FootTrace>, side: Side): StillRaw {
     const { still, x, y, sx: psx, sy: psy } = pt;
     for (let i = 0; i < still.length; i++) {
       if (still[i] && !Number.isNaN(psy[i]) && !Number.isNaN(x[i])) {
+        if (comY && !Number.isNaN(comY[i]) && comY[i] > maxComY) continue;
         rx.push(x[i]);
         ry.push(y[i]);
         sx.push(psx[i]);
@@ -978,6 +1008,7 @@ function edgeTime(
   still: Pt & { sd: number },
   scale: number,
 ): { t: number; err: number } | null {
+  const isUp = kind === 'up';
   const half = max(4, round(0.04 * fps));
   // The slowest a foot that is moving goes (px a frame): slower is standing still.
   const minSpeed = STILL_MS / scale / fps;
@@ -995,7 +1026,6 @@ function edgeTime(
   const maxCurve = Math.ceil((2 * half) / 0.05) + 4;
   let curveT = new Float64Array(maxCurve);
   let curveRss = new Float64Array(maxCurve);
-  const isUp = kind === 'up';
   const signY = isUp ? 1 : -1;
 
   let t = at;
@@ -1343,12 +1373,18 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
   const frame0 = frame;
   const maxGap = round(MAX_BRIDGE_S * fps);
   const comPic = athlete.map((p) => (p ? centreOfMass(p) : null));
-  let s = seriesOf(athlete, frames, frame, maxGap, comPic);
+  let s = seriesOf(athlete, frames, frame, maxGap, comPic, fps);
   let traces = footTraces(s, fps, roughScale);
   // The floor under a spot comes from the feet within a metre of it, and is within 10 cm of the line through them all.
+  // When there are no markers at >= 60 fps, exclude still feet held high in the air (e.g. hanging from the rim, COM > 0.42 m above the running baseline) so they cannot tilt the floor fit.
   const nearPx = 1 / roughScale;
   const offPx = 0.1 / roughScale;
-  const stillRaw0: Record<Side, StillRaw> = { left: stillRawPoints(traces, 'left'), right: stillRawPoints(traces, 'right') };
+  const validComY = !markers && fps >= 60 ? s.com.y.filter((v) => !Number.isNaN(v)) : [];
+  const maxFloorComY = validComY.length >= 6 ? quantile(validComY, 0.4) + 0.42 / roughScale : Infinity;
+  const stillRaw0: Record<Side, StillRaw> = {
+    left: stillRawPoints(traces, 'left', s.com.y, maxFloorComY),
+    right: stillRawPoints(traces, 'right', s.com.y, maxFloorComY),
+  };
   const floor0 = fitFloorFromStill(
     { left: { X: stillRaw0.left.rx, Y: stillRaw0.left.sy }, right: { X: stillRaw0.right.rx, Y: stillRaw0.right.sy } },
     nearPx,
@@ -1412,6 +1448,7 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
     };
     s = {
       frame: s.frame,
+      t: s.t,
       lost: s.lost,
       com: rotPair(s.com.x, s.com.y),
       hip: rotPair(s.hip.x, s.hip.y),
@@ -1437,7 +1474,7 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
   if (!flight.landed) flags.push('cut-off');
 
   // The plant: the contacts that end at take-off (within a couple of frames: feet rarely leave on the same frame).
-  const slack = max(2, 0.015 * fps);
+  const slack = max(2, 0.025 * fps);
   const plant = contacts.filter((c) => c.upAt <= flight.from + 1e-6 && c.upAt >= flight.from - slack);
   if (!plant.length) return { ok: false, problem: 'no-plant' };
   // Take-off is the last foot up; two feet that leave together (within their errors) time it together.
@@ -1513,7 +1550,8 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
     const last = k - 1;
     if (k >= 0 && !(k < s.frame.length && leaving(k)) && s.frame[last] > takeoffAt && !s.lost[last] && !s.lost[last + 1]) off.err = Infinity;
   }
-  // Time runs from take-off, s.
+  // Time runs from take-off, s (using calibrated real timestamps `s.t` when available, exact `(f - takeoffAt) / fps` on CFR).
+  const takeoffTime = timeOfFrame(s, takeoffAt, fps);
   const fitRange = (toFrame: number) => {
     const ts: number[] = [];
     const ys: number[] = [];
@@ -1522,7 +1560,7 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
       const f = s.frame[i];
       if (!cm || f <= freeFrom || f >= toFrame) return;
       const c = toWorld(frame, cm);
-      ts.push((f - takeoffAt) / fps);
+      ts.push(s.t[i] - takeoffTime);
       ys.push(c.y);
       xs.push(c.x);
     });
@@ -1761,10 +1799,11 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
 
   // --- Ground contacts, to a fraction of a frame.
   const ms = (frames: number) => (frames / fps) * 1000;
-  metrics.plant = measured('plant', ms(takeoffAt - plantDownAt), ms(hypot(firstPlant.downErr, off.err)));
+  const plantDownTime = timeOfFrame(s, plantDownAt, fps);
+  metrics.plant = measured('plant', (takeoffTime - plantDownTime) * 1000, ms(hypot(firstPlant.downErr, off.err)));
   if (style.kind === 'two') {
     const [a, b] = [...plant].sort((x, y) => x.downAt - y.downAt);
-    metrics.gap = measured('gap', ms(b.downAt - a.downAt), ms(hypot(a.downErr, b.downErr)));
+    metrics.gap = measured('gap', (timeOfFrame(s, b.downAt, fps) - timeOfFrame(s, a.downAt, fps)) * 1000, ms(hypot(a.downErr, b.downErr)));
   }
   if (penultimate) {
     const step = abs(firstPlant.toeX - penultimate.toeX) * floorScale;
@@ -1783,8 +1822,10 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
       for (let i = 1; i < hx.length; i++) {
         if (Number.isNaN(hx[i - 1]) || Number.isNaN(hx[i])) continue;
         if ((hx[i - 1] - x) * (hx[i] - x) <= 0 && hx[i] !== hx[i - 1]) {
-          const df = s.frame[i] - s.frame[i - 1];
-          return { t: (s.frame[i - 1] + ((x - hx[i - 1]) / (hx[i] - hx[i - 1])) * df) / fps, speed: (abs(hx[i] - hx[i - 1]) * fps) / df };
+          const dt = s.t[i] - s.t[i - 1];
+          if (!(dt > 0)) continue;
+          const frac = (x - hx[i - 1]) / (hx[i] - hx[i - 1]);
+          return { t: s.t[i - 1] + frac * dt, speed: abs(hx[i] - hx[i - 1]) / dt };
         }
       }
       return null;
@@ -1835,7 +1876,7 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
     const xs: number[] = [];
     s.frame.forEach((f, i) => {
       if (f > penultimate.upAt + penultimate.upErr + 1 && f < plantDownAt - firstPlant.downErr - 1 && !Number.isNaN(s.com.x[i])) {
-        ts.push(f / fps);
+        ts.push(s.t[i]);
         xs.push(s.com.x[i]);
       }
     });
@@ -1853,10 +1894,10 @@ export function analyseTechnique(input: TechniqueInput): { ok: true; result: Tec
     }
   }
 
-  // --- Joint angles in the plant, on lightly smoothed landmarks (12 Hz, the usual cut-off for jumping kinematics).
+  // --- Joint angles in the plant, on lightly smoothed landmarks (18 Hz for knee flexion trough to avoid rounding the minimum; 12 Hz for trunk).
   const leg: Side = style.kind === 'one' && style.foot ? style.foot : near;
-  const angleSeries = (fn: (p: Pose) => number) => smoothSeries(athlete.map((p) => (p ? fn(p) : NaN)), fps, 12);
-  const knee = angleSeries((p) => jointAngle(p[SIDE[leg].hip], p[SIDE[leg].knee], p[SIDE[leg].ankle]));
+  const angleSeries = (fn: (p: Pose) => number, cutoff = 12) => smoothSeries(athlete.map((p) => (p ? fn(p) : NaN)), fps, cutoff);
+  const knee = angleSeries((p) => jointAngle(p[SIDE[leg].hip], p[SIDE[leg].knee], p[SIDE[leg].ankle]), 18);
   const inPlant = s.frame.flatMap((f, i) => (f >= plantDownAt && f < takeoffAt && !Number.isNaN(knee[i]) ? [knee[i]] : []));
   if (inPlant.length) metrics.knee = measured('knee', arrayMin(inPlant), KNEE_ERROR_DEG);
   // Trunk at the plant's first touch: positive leans back, away from the run.

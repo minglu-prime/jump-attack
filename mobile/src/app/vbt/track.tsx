@@ -39,6 +39,7 @@ import { getCategory, getMetric } from '@/domain/metrics';
 import { STOP_LOSS, zoneOf } from '@/domain/vbt';
 import { decimal, tr } from '@/i18n';
 import { barTrackerHtml } from '@/media/barTrackerHtml';
+import { probeFrameRate } from '@/media/frameRate';
 import { isWeb } from '@/media/runtime';
 import { persistVideo, stageForTracking } from '@/media/videos';
 import { useAthlete } from '@/state/athlete';
@@ -131,13 +132,34 @@ export default function TrackSet() {
     };
   }, []);
 
+  // Probe exact FPS directly from the MP4/MOV container header (<5 ms) so Android clips where
+  // expo-video reports frameRate: null never fall back to 30 fps and miscalculate velocity by 2×.
+  useEffect(() => {
+    if (!uri) return;
+    let alive = true;
+    probeFrameRate(uri)
+      .then((fps) => {
+        if (!alive || !fps || fps <= 0) return;
+        const rounded = Math.round(fps);
+        setDetectedFps((prev) => (prev && prev > 0 ? prev : rounded));
+      })
+      .catch((e) => console.warn('probeFrameRate failed:', e));
+    return () => {
+      alive = false;
+    };
+  }, [uri]);
+
   // Only to read the clip's frame rate; the WebView does the decoding.
   const player = useVideoPlayer(uri, (p) => {
     p.muted = true;
   });
   useEventListener(player, 'sourceLoad', ({ availableVideoTracks }) => {
     const rate = availableVideoTracks[0]?.frameRate;
-    setDetectedFps(rate && rate > 0 ? Math.round(rate) : filmedFps);
+    if (rate && rate > 0) {
+      setDetectedFps(Math.round(rate));
+    } else if (filmedFps > 0) {
+      setDetectedFps((prev) => (prev && prev > 0 ? prev : filmedFps));
+    }
   });
 
   // Stage the clip and page once per video + frame rate; switching to manual mode reuses the staged copy.

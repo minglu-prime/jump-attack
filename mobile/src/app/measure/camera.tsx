@@ -129,7 +129,9 @@ export default function TestCamera() {
   const recording = rec.name === 'recording' || rec.name === 'stopping';
   const fatal = rec.name === 'failed' && rec.stage !== 'record';
   const slow = info?.fps != null && info.fps < 50;
-  const can120 = vision != null && (info?.maxFps ?? 0) >= 120;
+  const maxNativeFps = vision != null ? (info?.maxFps ?? 0) : 0;
+  const fpsTiers = maxNativeFps >= 240 ? [60, 120, 240] : maxNativeFps >= 120 ? [60, 120] : [];
+  const nextFps = fpsTiers.length > 1 ? fpsTiers[(fpsTiers.indexOf(targetFps) + 1) % fpsTiers.length] : null;
 
   return (
     <View style={styles.screen}>
@@ -180,14 +182,16 @@ export default function TestCamera() {
                 {info.physical ? '' : tr(' · 录的时候别缩放')}
               </Text>
             )}
-            {can120 && live && (
+            {nextFps != null && live && (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={tr('切换拍摄帧率')}
-                onPress={() => setTargetFps((f) => (f === 60 ? 120 : 60))}
+                onPress={() => setTargetFps(nextFps)}
                 style={styles.fpsSwitch}
               >
-                <Text style={styles.fpsSwitchText}>{targetFps === 120 ? tr('已选 120 fps') : tr('切到 120 fps')}</Text>
+                <Text style={styles.fpsSwitchText}>
+                  {fpsTiers.length === 2 ? (targetFps === 120 ? tr('已选 120 fps') : tr('切到 120 fps')) : `${targetFps} → ${nextFps} fps`}
+                </Text>
               </Pressable>
             )}
           </View>
@@ -201,11 +205,13 @@ export default function TestCamera() {
               </Text>
             ))}
             {slow && <Text style={styles.warn}>{tr('这台手机的网页相机只有 {fps} 帧，测得会粗；用相机 App 拍了再导入更准。', { fps: Math.round(info!.fps!) })}</Text>}
-            <Text style={styles.note}>
-              {lift
-                ? tr('App 里拍是 60 帧，测杠铃速度够用。')
-                : tr('App 里最多 60 帧：起跳或落地差一帧，跳高差约 2–3 cm、触地时间差 17 ms。要测准，用 iPhone 慢动作（240 帧）拍了再导入。')}
-            </Text>
+            {!(vision && !lift && (info?.fps ?? 0) >= 100) && (
+              <Text style={styles.note}>
+                {lift
+                  ? tr('App 里拍是 60 帧，测杠铃速度够用。')
+                  : tr('App 里最多 60 帧：起跳或落地差一帧，跳高差约 2–3 cm、触地时间差 17 ms。要测准，用 iPhone 慢动作（240 帧）拍了再导入。')}
+              </Text>
+            )}
           </View>
         )}
 

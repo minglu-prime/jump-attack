@@ -1355,3 +1355,24 @@ describe('PASS_LINE', () => {
     expect(PASS_LINE).toMatchObject({ vz: 0.05, approach: 0.15, plant: 15, angle: 3, knee: 5, step: 0.08 });
   });
 });
+
+describe('VFR real timestamps and hang-on-rim floor robustness', () => {
+  it('uses real VFR frame timestamps so low-light frame-rate drops do not bias vz, plant, or approach', () => {
+    // Film at 50 fps real rate while container reports 60 fps nominal (17% VFR slowdown).
+    const scene = poseScene({ fps: 50, seed: 7 });
+    const vfrFrames: PoseFrame[] = scene.frames.map((f) => ({ ...f, t: f.frame / 50 }));
+    const r = analyseTechnique({ frames: vfrFrames, captureFps: 60, markers: scene.markers });
+    const result = resultOf(r);
+    expect(Math.abs(result.metrics.vz!.value - scene.truth.vz)).toBeLessThan(0.08);
+    expect(Math.abs(result.metrics.plant!.value - scene.truth.plantS * 1000)).toBeLessThan(15);
+    expect(Math.abs(result.metrics.approach!.value - scene.truth.approachSpeed!)).toBeLessThan(0.2);
+  });
+
+  it('excludes hanging feet from the floor fit when there are no markers, keeping vz and take-off angle accurate', () => {
+    const scene = poseScene({ hangAfterS: 0.34, markers: null, seed: 1000 });
+    const result = resultOf(analyseTechnique({ frames: scene.frames, captureFps: 240, markers: null }));
+    expect(result.flags).toContain('hang');
+    expect(Math.abs(result.metrics.vz!.value - scene.truth.vz)).toBeLessThan(0.15);
+    expect(Math.abs(result.metrics.angle!.value - scene.truth.angleDeg)).toBeLessThan(2.5);
+  });
+});

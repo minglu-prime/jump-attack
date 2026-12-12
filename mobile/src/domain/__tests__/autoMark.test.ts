@@ -168,6 +168,23 @@ describe('contactSeries', () => {
     const down = contactSeries(strips, bare(w), 1, 6, 2, segment);
     expect(down).toEqual([...Array(18).fill(true), ...Array(12).fill(false), ...Array(14).fill(true)]);
   });
+
+  it('trims a 1-px airborne boundary frame at take-off and landing instead of biasing flight time short', () => {
+    // Foot stands at row 34 for frames 0..9, lifts 1 px to row 33 on frame 10 (first airborne frame),
+    // rises into the air (rows 29, 25...), then descends to row 33 on frame 20 (last airborne frame)
+    // and touches down at row 34 from frame 21..30.
+    const w = 80;
+    const soleAt = (k: number): number => {
+      if (k <= 9) return 34;
+      if (k === 10) return 33;
+      if (k <= 19) return 26;
+      if (k === 20) return 33;
+      return 34;
+    };
+    const strips = seq(31, (k) => [[25, 45, soleAt(k)]], w);
+    const down = contactSeries(strips, bare(w), 1, 6, 2);
+    expect(down).toEqual([...Array(10).fill(true), ...Array(11).fill(false), ...Array(10).fill(true)]);
+  });
 });
 
 describe('findFlights', () => {

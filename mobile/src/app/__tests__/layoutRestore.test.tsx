@@ -16,6 +16,10 @@ import { useSync } from '@/state/sync';
 let mockDb = openMemoryDb();
 
 jest.mock('expo-font', () => ({ useFonts: () => [true] }));
+jest.mock('expo-splash-screen', () => ({
+  preventAutoHideAsync: jest.fn(async () => true),
+  hideAsync: jest.fn(async () => true),
+}));
 jest.mock('expo-status-bar', () => ({ StatusBar: () => null }));
 jest.mock('expo-localization', () => ({ getLocales: () => [{ languageTag: 'zh-Hans-CN' }] }));
 
@@ -42,7 +46,10 @@ jest.mock('expo-sqlite', () => {
 });
 
 jest.mock('@/sync/client', () => ({
-  getSupabase: () => null,
+  isCloudConfigured: () => false,
+  hasStoredSession: async () => false,
+  markStoredSession: async () => {},
+  getClient: async () => null,
   authProblem: (m: string) => m,
 }));
 
@@ -160,4 +167,7 @@ it('keeps the native Stack mounted across cloud data restore and language switch
   expect(mockCounts.stackUnmounts).toBe(0);
   expect(mockCounts.stackMounts).toBe(1);
   expect(mockCounts.screenMounts).toBe(3);
+  const splash = jest.requireMock('expo-splash-screen') as { preventAutoHideAsync: jest.Mock; hideAsync: jest.Mock };
+  expect(splash.preventAutoHideAsync).toHaveBeenCalledTimes(1);
+  expect(splash.hideAsync).toHaveBeenCalled();
 });

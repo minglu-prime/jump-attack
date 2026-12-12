@@ -75,18 +75,13 @@ export function frameGrabberHtml(o: GrabberOptions): string {
     vctx.strokeRect(ox + rect.x * s, oy + rect.y * s, rect.w * s, rect.h * s);
   }
 
-  var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   function base64(bytes) {
-    var out = [], i, n = bytes.length;
-    for (i = 0; i + 2 < n; i += 3) {
-      var v = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
-      out.push(B64[v >> 18] + B64[(v >> 12) & 63] + B64[(v >> 6) & 63] + B64[v & 63]);
+    if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
+    var CHUNK = 0x8000, parts = [];
+    for (var i = 0; i < bytes.length; i += CHUNK) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK)));
     }
-    if (i < n) {
-      var a = bytes[i], b = i + 1 < n ? bytes[i + 1] : 0, v2 = (a << 16) | (b << 8);
-      out.push(B64[v2 >> 18] + B64[(v2 >> 12) & 63] + (i + 1 < n ? B64[(v2 >> 6) & 63] : '=') + '=');
-    }
-    return out.join('');
+    return btoa(parts.join(''));
   }
 
   var queue = Promise.resolve();
