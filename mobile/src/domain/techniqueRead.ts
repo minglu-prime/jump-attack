@@ -61,23 +61,88 @@ export function coarseFrames(at: number, total: number, step: number, reach = In
  * halves of the coarse pass) keeps the reading with more people. A frame that shows the same picture as the one before
  * (the browser's own time for it unchanged) gets nobody: a clip recorded at an uneven rate, as the camera page's are,
  * can lack a frame, and the picture before it stands in for it.
+ *
+ * When the browser reports valid, monotonically increasing `mediaTime` values, `t` uses them calibrated by the
+ * slow-motion scale (`fileFps / captureFps`, or inferred from the container/capture ratio when `fileFps` is omitted),
+ * eliminating variable-frame-rate (VFR) timing drift in low light while preventing slow-motion container time from
+ * stretching real time. Non-monotonic or missing timestamps fall back cleanly to `frame / captureFps`.
  */
-export function framesFromWire(items: WireFrame[], width: number, height: number, captureFps: number): PoseFrame[] {
+export function framesFromWire(items: WireFrame[], width: number, height: number, captureFps: number, fileFps?: number): PoseFrame[] {
   const sorted = [...items].sort((a, b) => a[0] - b[0]);
-  const out: PoseFrame[] = [];
+  type DedupItem = { frame: number; time: number | null; poses: Pose[]; repeat: boolean };
+  const dedup: DedupItem[] = [];
   let lastTime: number | null = null;
   for (const [frame, time, ...people] of sorted) {
     const poses = people.map((v) => decodePose(v, width, height));
-    const prev = out[out.length - 1];
+    const prev = dedup[dedup.length - 1];
     if (prev?.frame === frame) {
       if (poses.length > prev.poses.length) prev.poses = poses;
+      if (prev.time == null && time != null) {
+        prev.time = time;
+        lastTime = time;
+      }
       continue;
     }
     const repeat = time != null && time === lastTime;
-    out.push({ frame, t: frame / captureFps, poses: repeat ? [] : poses });
+    dedup.push({ frame, time, poses: repeat ? [] : poses, repeat });
     lastTime = time;
   }
-  return out;
+
+  // Validate monotonicity of browser mediaTime across all non-repeat frames and determine slow-motion time scale.
+  let rateScale: number | null = null;
+  if (Number.isFinite(captureFps) && captureFps > 0 && dedup.length > 0) {
+    let monotonic = true;
+    let prevNonRepeatTime = -Infinity;
+    let prevNonRepeatFrame = -Infinity;
+    const ratios: number[] = [];
+    for (let i = 0; i < dedup.length; i++) {
+      const { frame, time, repeat } = dedup[i];
+      if (time == null || !Number.isFinite(time) || time < 0) {
+        monotonic = false;
+        break;
+      }
+      if (!repeat) {
+        if (time <= prevNonRepeatTime) {
+          monotonic = false;
+          break;
+        }
+        if (prevNonRepeatFrame > -Infinity) {
+          const df = frame - prevNonRepeatFrame;
+          const dt = time - prevNonRepeatTime;
+          if (df > 0 && dt > 0) ratios.push((dt * captureFps) / df);
+        }
+        prevNonRepeatTime = time;
+        prevNonRepeatFrame = frame;
+      }
+    }
+
+    if (monotonic) {
+      if (fileFps != null && Number.isFinite(fileFps) && fileFps > 0) {
+        rateScale = fileFps / captureFps;
+      } else if (ratios.length >= 1) {
+        ratios.sort((a, b) => a - b);
+        const midIdx = ratios.length >> 1;
+        const medRatio = ratios.length % 2 ? ratios[midIdx] : (ratios[midIdx - 1] + ratios[midIdx]) / 2;
+        if (medRatio >= 0.55 && medRatio <= 1.5) {
+          // Real-time (including VFR) clip: mediaTime is already in real-time seconds.
+          rateScale = 1;
+        } else if (medRatio > 1.5) {
+          // Slow-motion clip stored in a lower-fps container (e.g. 240fps in 30fps -> medRatio ≈ 8):
+          // snap to the integer slow-motion factor so real VFR variations are preserved without 8x stretch.
+          const slowFactor = Math.round(medRatio);
+          if (slowFactor >= 2 && Math.abs(medRatio - slowFactor) / slowFactor < 0.2) {
+            rateScale = 1 / slowFactor;
+          }
+        }
+      }
+    }
+  }
+
+  return dedup.map(({ frame, time, poses }) => ({
+    frame,
+    t: rateScale != null && time != null ? time * rateScale : frame / captureFps,
+    poses,
+  }));
 }
 
 /** Thigh + shank + trunk, about 0.78 of standing height in any posture: the page's measure of a person (media/poseShared.ts). */
