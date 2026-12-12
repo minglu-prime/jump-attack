@@ -1,8 +1,9 @@
 import { useFonts } from 'expo-font';
 import { DefaultTheme, Stack, ThemeProvider } from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
 import { SQLiteProvider } from 'expo-sqlite';
 import { StatusBar } from 'expo-status-bar';
-import { Fragment, useCallback, type ReactElement } from 'react';
+import { Fragment, useCallback, useEffect, type ReactElement } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 
 import { DemoGate } from '@/components/DemoGate';
@@ -20,6 +21,14 @@ import { setupWeb, webDatabaseBlocked } from '@/web/setup';
 setupWeb();
 // On the web the stored language is read once this page has the database (useDatabaseTurn).
 initLanguage(Platform.OS !== 'web');
+// Hold the native splash screen until custom fonts finish loading so cold start never flashes white.
+try {
+  void SplashScreen.preventAutoHideAsync()?.catch((e) => {
+    console.warn('SplashScreen.preventAutoHideAsync failed:', e);
+  });
+} catch (e) {
+  console.warn('SplashScreen.preventAutoHideAsync failed:', e);
+}
 
 const theme = {
   ...DefaultTheme,
@@ -34,8 +43,19 @@ export default function RootLayout() {
     [fonts.numeric]: require('@expo-google-fonts/big-shoulders-display/BigShouldersDisplay_700Bold.ttf'),
     [fonts.numericBold]: require('@expo-google-fonts/big-shoulders-display/BigShouldersDisplay_800ExtraBold.ttf'),
   });
+  const fontsReady = fontsLoaded || Boolean(fontError);
+  useEffect(() => {
+    if (!fontsReady) return;
+    try {
+      void SplashScreen.hideAsync()?.catch((e) => {
+        console.warn('SplashScreen.hideAsync failed:', e);
+      });
+    } catch (e) {
+      console.warn('SplashScreen.hideAsync failed:', e);
+    }
+  }, [fontsReady]);
   const turn = useDatabaseTurn(loadLanguage);
-  if ((!fontsLoaded && !fontError) || turn === 'asking') return null;
+  if (!fontsReady || turn === 'asking') return null;
   if (webDatabaseBlocked()) {
     return (
       <View style={styles.blocked}>

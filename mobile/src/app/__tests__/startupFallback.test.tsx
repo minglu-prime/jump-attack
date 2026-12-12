@@ -10,6 +10,10 @@ let mockDb = openMemoryDb();
 let mockFontState: [boolean, Error | null] = [true, null];
 
 jest.mock('expo-font', () => ({ useFonts: () => mockFontState }));
+jest.mock('expo-splash-screen', () => ({
+  preventAutoHideAsync: jest.fn(async () => true),
+  hideAsync: jest.fn(async () => true),
+}));
 jest.mock('expo-status-bar', () => ({ StatusBar: () => null }));
 jest.mock('expo-localization', () => ({ getLocales: () => [{ languageTag: 'zh-Hans-CN' }] }));
 jest.mock('expo-sqlite/kv-store', () => ({
@@ -30,7 +34,13 @@ jest.mock('expo-sqlite', () => {
     useSQLiteContext: () => mockDb,
   };
 });
-jest.mock('@/sync/client', () => ({ getSupabase: () => null, authProblem: (m: string) => m }));
+jest.mock('@/sync/client', () => ({
+  isCloudConfigured: () => false,
+  hasStoredSession: async () => false,
+  markStoredSession: async () => {},
+  getClient: async () => null,
+  authProblem: (m: string) => m,
+}));
 jest.mock('expo-router', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const React = require('react');

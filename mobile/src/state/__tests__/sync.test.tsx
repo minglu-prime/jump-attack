@@ -39,7 +39,16 @@ const mockAuth = {
   stopAutoRefresh: jest.fn(),
 };
 const mockSupabase = { auth: mockAuth };
-jest.mock('@/sync/client', () => ({ getSupabase: () => mockSupabase, authProblem: (m: string) => m }));
+let mockHasStoredSession = true;
+const mockGetClient = jest.fn(async () => mockSupabase);
+const mockMarkStoredSession = jest.fn(async (_signedIn: boolean) => {});
+jest.mock('@/sync/client', () => ({
+  isCloudConfigured: () => true,
+  hasStoredSession: async () => mockHasStoredSession,
+  markStoredSession: (signedIn: boolean) => mockMarkStoredSession(signedIn),
+  getClient: () => mockGetClient(),
+  authProblem: (m: string) => m,
+}));
 
 const probe: { seen: ReturnType<typeof useSync> | null; mounts: number } = { seen: null, mounts: 0 };
 function Probe() {
@@ -83,6 +92,9 @@ beforeEach(async () => {
   jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: () => {} } as ReturnType<typeof AppState.addEventListener>);
   mockKv.clear();
   mockUpload.mockClear();
+  mockHasStoredSession = true;
+  mockGetClient.mockClear();
+  mockMarkStoredSession.mockClear();
   probe.mounts = 0;
   mockDb = openMemoryDb();
   await migrate(mockDb);
@@ -202,4 +214,27 @@ it('catches signOut errors and shows an alert instead of rejecting unhandled', a
   expect(alerts.some((a) => a.title === '出错了')).toBe(true);
   delete (mockAuth as Record<string, unknown>).signOut;
   errSpy.mockRestore();
+});
+
+it('skips loading the Supabase client on signed-out cold start and loads it lazily on signIn', async () => {
+  mockHasStoredSession = false;
+  const signInWithPassword = jest.fn(async () => ({ data: { session: { user: { id: 'u1', email: 'me@example.com' } } }, error: null }));
+  (mockAuth as Record<string, unknown>).signInWithPassword = signInWithPassword;
+
+  await open();
+  expect(probe.seen?.configured).toBe(true);
+  expect(probe.seen?.email).toBeNull();
+  expect(mockGetClient).not.toHaveBeenCalled();
+
+  await act(async () => {
+    const err = await probe.seen?.signIn('me@example.com', 'secret123');
+    expect(err).toBeNull();
+  });
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  expect(mockGetClient).toHaveBeenCalledTimes(1);
+  expect(signInWithPassword).toHaveBeenCalledTimes(1);
+  expect(mockMarkStoredSession).toHaveBeenCalledWith(true);
+  delete (mockAuth as Record<string, unknown>).signInWithPassword;
 });
