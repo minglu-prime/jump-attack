@@ -1064,7 +1064,26 @@ export function contactSeries(strips: Grey[], empty: Grey, eps: number, hold: nu
     return false;
   };
   const out = new Array<boolean>(n);
-  for (let k = 0; k < n; k++) out[k] = reaches(steady[k], eps) || reaches(bottoms[k], 0);
+  const rawDown = new Uint8Array(n);
+  for (let k = 0; k < n; k++) {
+    const raw = reaches(bottoms[k], 0);
+    rawDown[k] = raw ? 1 : 0;
+    out[k] = raw || reaches(steady[k], eps);
+  }
+  // At the exact frame of take-off or landing, `eps` slack (≈3 mm) on the smoothed footprint classifies the first/last
+  // airborne frame (already ≥1 px off the floor) as still down, biasing take-off late and landing/touch-down early.
+  // Trim a single boundary frame when the raw frame itself did not reach the floor while the adjacent stance frame did.
+  if (span > 0 && eps > 0 && n >= 3) {
+    const trim = new Uint8Array(n);
+    const sameSeg = (a: number, b: number) => !segment || segment[a] === segment[b];
+    for (let k = 0; k < n; k++) {
+      if (!out[k] || rawDown[k]) continue;
+      const takeoffEdge = k + 1 < n && sameSeg(k, k + 1) && !out[k + 1] && k > 0 && sameSeg(k - 1, k) && rawDown[k - 1] === 1;
+      const landingEdge = k > 0 && sameSeg(k - 1, k) && !out[k - 1] && k + 1 < n && sameSeg(k, k + 1) && rawDown[k + 1] === 1;
+      if (takeoffEdge || landingEdge) trim[k] = 1;
+    }
+    for (let k = 0; k < n; k++) if (trim[k]) out[k] = false;
+  }
   return out;
 }
 

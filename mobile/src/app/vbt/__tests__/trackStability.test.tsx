@@ -16,10 +16,12 @@ const mockWeb: { props: Record<string, any> | null; inject: jest.Mock; reload: j
   reload: jest.fn(),
 };
 const mockPersistVideo = jest.fn(async (_uri: string, _session: string, subdir?: string) => `file:///docs/${subdir ?? 'videos'}/set-1.mov`);
-const mockStageForTracking = jest.fn(async () => ({ page: 'file:///cache/bar-track/track.html', dir: 'file:///cache/bar-track/' }));
+const mockStageForTracking = jest.fn(async (_uri?: string, _page?: (videoName: string) => string) => ({ page: 'file:///cache/bar-track/track.html', dir: 'file:///cache/bar-track/' }));
 const mockExportVideo = jest.fn(async (): Promise<{ ok: true } | { ok: false; problem: string }> => ({ ok: true }));
+const mockProbeFrameRate = jest.fn(async (_uri: string): Promise<number | null> => null);
 
 let mockParams: Record<string, string> = { lift: 'vbt_squat', session: 'vbt-stab-1', load: '120', uri: 'file:///picked/clip.mov', fps: '60' };
+let mockTrackFrameRate: number | null = 60;
 
 jest.mock('expo-sqlite', () => ({ useSQLiteContext: () => mockDb }));
 jest.mock('@/state/athlete', () => ({ useAthlete: () => ({ current: { id: 1, name: '我自己' } }) }));
@@ -41,9 +43,12 @@ jest.mock('expo', () => {
   const R = jest.requireActual('react');
   return {
     ...jest.requireActual('expo'),
-    useEventListener: (p: unknown, _e: string, cb: (x: unknown) => void) => R.useEffect(() => cb({ availableVideoTracks: [{ frameRate: 60 }] }), [p]),
+    useEventListener: (p: unknown, _e: string, cb: (x: unknown) => void) => R.useEffect(() => cb({ availableVideoTracks: [{ frameRate: mockTrackFrameRate }] }), [p]),
   };
 });
+jest.mock('@/media/frameRate', () => ({
+  probeFrameRate: (uri: string) => mockProbeFrameRate(uri),
+}));
 jest.mock('@/media/videos', () => ({
   stageForTracking: (...args: unknown[]) => mockStageForTracking(...(args as [])),
   persistVideo: (uri: string, session: string, subdir?: string) => mockPersistVideo(uri, session, subdir),
@@ -131,6 +136,8 @@ beforeEach(() => {
   mockPersistVideo.mockClear();
   mockStageForTracking.mockClear();
   mockExportVideo.mockReset().mockResolvedValue({ ok: true });
+  mockProbeFrameRate.mockReset().mockResolvedValue(null);
+  mockTrackFrameRate = 60;
   mockStorage.clear();
 });
 
@@ -235,5 +242,24 @@ describe('vbt/track stability', () => {
     // Must reuse existing staged video/page without recopying!
     expect(mockStageForTracking).toHaveBeenCalledTimes(1);
     expect(mockWeb.props?.source?.uri).toBe('file:///cache/bar-track/track.html#manual');
+  });
+
+  it('uses MP4 container probed FPS when expo-video reports frameRate: null on Android', async () => {
+    mockTrackFrameRate = null;
+    mockProbeFrameRate.mockResolvedValueOnce(59.94);
+    mockParams = { lift: 'vbt_squat', session: 'vbt-fps-1', load: '100', uri: 'file:///picked/android60.mp4' };
+    let stagedHtml = '';
+    mockStageForTracking.mockImplementationOnce(async (_uri?: string, page?: (videoName: string) => string) => {
+      if (page) stagedHtml = page('clip.mp4');
+      return { page: 'file:///cache/bar-track/track.html', dir: 'file:///cache/bar-track/' };
+    });
+
+    await act(async () => {
+      r = create(<TrackSet />);
+    });
+
+    expect(mockProbeFrameRate).toHaveBeenCalledWith('file:///picked/android60.mp4');
+    expect(mockStageForTracking).toHaveBeenCalledTimes(1);
+    expect(stagedHtml).toContain('"fps":60');
   });
 });

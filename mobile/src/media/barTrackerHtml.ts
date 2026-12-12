@@ -1304,28 +1304,60 @@ export function barTrackerHtml(o: TrackerOptions): string {
   var COARSE_GRID = [];
   for (var cg = -SEARCH; cg <= SEARCH; cg += 2) COARSE_GRID.push(cg);
   if (COARSE_GRID[COARSE_GRID.length - 1] !== SEARCH) COARSE_GRID.push(SEARCH);
+  var NARROW_SEARCH = 5;
+  var NARROW_GRID = [];
+  for (var ng = -NARROW_SEARCH; ng <= NARROW_SEARCH; ng += 2) NARROW_GRID.push(ng);
+  if (NARROW_GRID[NARROW_GRID.length - 1] !== NARROW_SEARCH) NARROW_GRID.push(NARROW_SEARCH);
 
-  function match(g, half, tm) {
-    // Two-level pyramid NCC within ±SEARCH: coarse stride-2 subsampled mask to find top-4 peaks, then exact full-mask
-    // refinement in ±2 around each peak, followed by ±TURN rotation and parabolic sub-pixel fit (zero accuracy loss).
-    var side = 2 * half + 1, best = -2, bx = 0, by = 0;
-    var P = plate, cnt = P.cnt, offs = P.offs, cOffs = P.cOffs;
-    if (P.offsHalf !== half) {
-      for (var i = 0; i < cnt; i++) offs[i] = (P.my[i] + half) * side + P.mx[i] + half;
-      for (i = 0; i < P.cCnt; i++) cOffs[i] = offs[P.cIdx[i]];
-      P.offsHalf = half;
+  function subpixel2D(g, half, offs, tm, bx, by, best) {
+    // Exact 3x3 least-squares 2D quadratic surface fit: f(x,y) = c0 + cx*x + cy*y + cxx*x^2 + cxy*x*y + cyy*y^2.
+    // Captures diagonal curvature (tilted/elliptical plates) and reduces sub-pixel jitter vs 1D separable fit.
+    var zmm = ncc(g, half, offs, tm, bx - 1, by - 1);
+    var z0m = ncc(g, half, offs, tm, bx, by - 1);
+    var zpm = ncc(g, half, offs, tm, bx + 1, by - 1);
+    var zm0 = ncc(g, half, offs, tm, bx - 1, by);
+    var z00 = best;
+    var zp0 = ncc(g, half, offs, tm, bx + 1, by);
+    var zmp = ncc(g, half, offs, tm, bx - 1, by + 1);
+    var z0p = ncc(g, half, offs, tm, bx, by + 1);
+    var zpp = ncc(g, half, offs, tm, bx + 1, by + 1);
+
+    var s0 = zmm + z0m + zpm + zm0 + z00 + zp0 + zmp + z0p + zpp;
+    var sx2 = zmm + zm0 + zmp + zpm + zp0 + zpp;
+    var sy2 = zmm + z0m + zpm + zmp + z0p + zpp;
+    var cx = ((zpm + zp0 + zpp) - (zmm + zm0 + zmp)) / 6;
+    var cy = ((zmp + z0p + zpp) - (zmm + z0m + zpm)) / 6;
+    var cxx = (3 * sx2 - 2 * s0) / 6;
+    var cyy = (3 * sy2 - 2 * s0) / 6;
+    var cxy = (zmm + zpp - zpm - zmp) / 4;
+    var det = 4 * cxx * cyy - cxy * cxy;
+
+    if (cxx < -1e-6 && cyy < -1e-6 && det > 1e-9) {
+      var fx = -(2 * cyy * cx - cxy * cy) / det;
+      var fy = -(2 * cxx * cy - cxy * cx) / det;
+      if (Math.abs(fx) <= 0.75 && Math.abs(fy) <= 0.75) {
+        return { fx: Math.max(-0.5, Math.min(0.5, fx)), fy: Math.max(-0.5, Math.min(0.5, fy)) };
+      }
     }
+    // Fallback to 1D separable parabolic vertex if the 2D Hessian is not strictly concave.
+    function vertex(l, m, r) { var den = l - 2 * m + r; return den < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (l - r) / den)) : 0; }
+    return { fx: vertex(zm0, z00, zp0), fy: vertex(z0m, z00, z0p) };
+  }
+
+  function searchPyramid(g, half, tm, grid, winR, maxPeaks, refineR) {
+    var best = -2, bx = 0, by = 0;
+    var P = plate, offs = P.offs, cOffs = P.cOffs;
     if (tm.cNorm > 1e-6 && P.cCnt >= 64) {
       var peaks = [];
-      for (var gyi = 0; gyi < COARSE_GRID.length; gyi++) {
-        var coy = COARSE_GRID[gyi];
-        for (var gxi = 0; gxi < COARSE_GRID.length; gxi++) {
-          var cox = COARSE_GRID[gxi];
+      for (var gyi = 0; gyi < grid.length; gyi++) {
+        var coy = grid[gyi];
+        for (var gxi = 0; gxi < grid.length; gxi++) {
+          var cox = grid[gxi];
           var cs = nccCoarse(g, half, cOffs, tm, cox, coy);
-          if (peaks.length < 4 || cs > peaks[peaks.length - 1].s) {
+          if (peaks.length < maxPeaks || cs > peaks[peaks.length - 1].s) {
             peaks.push({ x: cox, y: coy, s: cs });
             peaks.sort(function (a, b) { return b.s - a.s; });
-            if (peaks.length > 4) peaks.length = 4;
+            if (peaks.length > maxPeaks) peaks.length = maxPeaks;
           }
         }
       }
@@ -1333,8 +1365,8 @@ export function barTrackerHtml(o: TrackerOptions): string {
       visited.fill(0);
       for (var pi = 0; pi < peaks.length; pi++) {
         var px0 = peaks[pi].x, py0 = peaks[pi].y;
-        var yLo = Math.max(-SEARCH, py0 - 2), yHi = Math.min(SEARCH, py0 + 2);
-        var xLo = Math.max(-SEARCH, px0 - 2), xHi = Math.min(SEARCH, px0 + 2);
+        var yLo = Math.max(-winR, py0 - refineR), yHi = Math.min(winR, py0 + refineR);
+        var xLo = Math.max(-winR, px0 - refineR), xHi = Math.min(winR, px0 + refineR);
         for (var oy = yLo; oy <= yHi; oy++) {
           var vRow = (oy + SEARCH) * spanW + SEARCH;
           for (var ox = xLo; ox <= xHi; ox++) {
@@ -1347,22 +1379,46 @@ export function barTrackerHtml(o: TrackerOptions): string {
         }
       }
     } else {
-      for (var oy2 = -SEARCH; oy2 <= SEARCH; oy2++) {
-        for (var ox2 = -SEARCH; ox2 <= SEARCH; ox2++) {
+      for (var oy2 = -winR; oy2 <= winR; oy2++) {
+        for (var ox2 = -winR; ox2 <= winR; ox2++) {
           var score2 = ncc(g, half, offs, tm, ox2, oy2);
           if (score2 > best) { best = score2; bx = ox2; by = oy2; }
         }
       }
     }
+    return { bx: bx, by: by, best: best };
+  }
+
+  function match(g, half, tm, narrowMinScore) {
+    // Adaptive narrow-window pyramid NCC when tracking with high confidence (2x–3x faster and resists background
+    // distractors), with automatic seamless fallback to the full ±SEARCH window on low score or narrow-edge hit.
+    var side = 2 * half + 1;
+    var P = plate, cnt = P.cnt, offs = P.offs, cOffs = P.cOffs;
+    if (P.offsHalf !== half) {
+      for (var i = 0; i < cnt; i++) offs[i] = (P.my[i] + half) * side + P.mx[i] + half;
+      for (i = 0; i < P.cCnt; i++) cOffs[i] = offs[P.cIdx[i]];
+      P.offsHalf = half;
+    }
+    var res = null;
+    if (narrowMinScore > 0) {
+      var nr = searchPyramid(g, half, tm, NARROW_GRID, NARROW_SEARCH, 2, 1);
+      if (nr.best >= narrowMinScore && Math.abs(nr.bx) < NARROW_SEARCH && Math.abs(nr.by) < NARROW_SEARCH) {
+        res = nr;
+      }
+    }
+    if (!res) {
+      res = searchPyramid(g, half, tm, COARSE_GRID, SEARCH, 4, 2);
+    }
+    var bx = res.bx, by = res.by, best = res.best;
     var edge = Math.abs(bx) === SEARCH || Math.abs(by) === SEARCH;
     if (edge) return { dx: bx, dy: by, score: best, edge: true, tm: tm };
     for (var tries = 0; tries < 2; tries++) {
       var better = null;
       for (var d = -1; d <= 1; d += 2) {
         var tt = templateAt(tm.turn + d * TURN);
-        for (oy = by - 1; oy <= by + 1; oy++) for (ox = bx - 1; ox <= bx + 1; ox++) {
+        for (var oy = by - 1; oy <= by + 1; oy++) for (var ox = bx - 1; ox <= bx + 1; ox++) {
           if (Math.abs(ox) > SEARCH || Math.abs(oy) > SEARCH) continue;
-          score = ncc(g, half, offs, tt, ox, oy);
+          var score = ncc(g, half, offs, tt, ox, oy);
           if (score > best && (!better || score > better.score)) better = { tm: tt, score: score, x: ox, y: oy };
         }
       }
@@ -1370,10 +1426,8 @@ export function barTrackerHtml(o: TrackerOptions): string {
       tm = better.tm; best = better.score; bx = better.x; by = better.y;
       if (Math.abs(bx) === SEARCH || Math.abs(by) === SEARCH) return { dx: bx, dy: by, score: best, edge: true, tm: tm };
     }
-    function vertex(l, m, r) { var den = l - 2 * m + r; return den < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (l - r) / den)) : 0; }
-    var fx = vertex(ncc(g, half, offs, tm, bx - 1, by), best, ncc(g, half, offs, tm, bx + 1, by));
-    var fy = vertex(ncc(g, half, offs, tm, bx, by - 1), best, ncc(g, half, offs, tm, bx, by + 1));
-    return { dx: bx + fx, dy: by + fy, score: best, edge: false, tm: tm };
+    var sub = subpixel2D(g, half, offs, tm, bx, by, best);
+    return { dx: bx + sub.fx, dy: by + sub.fy, score: best, edge: false, tm: tm };
   }
 
   function track(fps) {
@@ -1399,17 +1453,18 @@ export function barTrackerHtml(o: TrackerOptions): string {
     for (ci = 0; ci < ccnt; ci++) { cvals[ci] = cvalsRaw[ci] - cmean; css += cvals[ci] * cvals[ci]; }
     var cNorm = Math.sqrt(css);
 
-    var half = RP + SEARCH, x = circle.x, y = circle.y, vx = 0, vy = 0, lastT = null, unsure = 0, lost = false, samples = [], shownT = null;
+    var half = RP + SEARCH, x = circle.x, y = circle.y, vx = 0, vy = 0, lastT = null, lastScore = 0, unsure = 0, lost = false, samples = [], shownT = null;
     // Where the plate was last seen, sure or not: where it stopped when it stopped faster than predicted.
     var seenX = x, seenY = y, startX = x, startY = y;
     // A barbell stays inside a ~60 cm vertical corridor around its starting x (even in a power clean S-pull);
     // clamping coarse recovery to this corridor prevents jumping sideways onto rack storage plates or ceiling lamps.
     var maxColDrift = Math.max(diameter * 1.25, W * 0.22);
+    var maxPredDy = Math.max(diameter * 2.0, H * 0.35);
     var span = Math.max(1e-3, duration - startTime);
 
     // The plate's best match in the window around (px, py), video pixels.
-    function look(px, py) {
-      var m = match(grab(px, py, half, true), half, tm);
+    function look(px, py, narrowMinScore) {
+      var m = match(grab(px, py, half, true), half, tm, narrowMinScore || 0);
       m.x = px + m.dx / step; m.y = py + m.dy / step;
       return m;
     }
@@ -1442,16 +1497,19 @@ export function barTrackerHtml(o: TrackerOptions): string {
       // Predict from the last two sure positions, in seconds: a variable frame rate video's frames aren't evenly
       // spaced, and its reported frame rate can be well off the rate it was filmed at.
       var dt = lastT == null ? 0 : t - lastT;
-      var px = unsure > 0 ? seenX : x + vx * dt;
-      var py = unsure > 0 ? seenY : y + vy * dt;
-      var m = look(px, py);
+      var predDx = Math.max(-maxColDrift, Math.min(maxColDrift, vx * dt));
+      var predDy = Math.max(-maxPredDy, Math.min(maxPredDy, vy * dt));
+      var px = unsure > 0 ? seenX : x + predDx;
+      var py = unsure > 0 ? seenY : y + predDy;
+      var narrowThr = unsure === 0 && lastScore >= 0.75 ? Math.max(0.70, lastScore - 0.14) : 0;
+      var m = look(px, py, narrowThr);
       // Best at the edge of the window: the plate may be just beyond it (it sped up or braked harder than
       // predicted). Look again around there.
-      if (m.edge) { var m2 = look(m.x, m.y); if (m2.score > m.score || !m2.edge) m = m2; }
+      if (m.edge) { var m2 = look(m.x, m.y, 0); if (m2.score > m.score || !m2.edge) m = m2; }
       // Still unsure: the bar may have stopped dead (a fast rep locking out) while the prediction ran on. Look
       // where the plate was last seen too, and keep the better of the two.
       if ((m.edge || m.score < SURE) && Math.hypot(px - seenX, py - seenY) * step > 1) {
-        m2 = look(seenX, seenY);
+        m2 = look(seenX, seenY, 0);
         if (m2.score > m.score && !m2.edge || m.edge && !m2.edge) m = m2;
       }
       // Still unsure (fast 30 fps acceleration or brief occlusion): run a coarse-to-fine search whose vertical reach grows
@@ -1475,11 +1533,11 @@ export function barTrackerHtml(o: TrackerOptions): string {
         // Don't compute velocity across an occlusion gap: wait for the next consecutive sure frame.
         if (lastT != null && dt > 0 && unsure === 0) { vx = (nx - x) / dt; vy = (ny - y) / dt; }
         else { vx = 0; vy = 0; }
-        x = nx; y = ny; lastT = t; unsure = 0; tm = m.tm;
+        x = nx; y = ny; lastT = t; lastScore = m.score; unsure = 0; tm = m.tm;
       } else {
         // Only nudge seenY vertically during brief motion blur if horizontally aligned with the bar column!
         if (!m.edge && m.score > 0.42 && Math.abs(nx - seenX) * step <= 8) { seenX = nx; seenY = ny; }
-        vx *= 0.5; vy *= 0.5;
+        vx *= 0.5; vy *= 0.5; lastScore = 0;
         if (++unsure >= maxLost) { lost = true; return false; }
       }
       if (samples.length % 10 === 0) {
